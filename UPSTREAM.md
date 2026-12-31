@@ -11,3 +11,7 @@ Met while building Spectre on macOS. Nothing here has been posted anywhere.
    (`Tree.pulled`).
 4. **`blood guide` with no reader on the other end hangs** in a shell without a terminal. The files under
    `share/guide` say the same.
+5. **`pty`: no way to close a line the way a closing window does.** `signal` reaches every process of the
+   session and `kill_and_close` ends them, so jobs that were left running on purpose end too.
+   `mac.hang_line` puts `/dev/null` in the place of the line and lets the system tell whom it should.
+6. **`vt`: marks stay when the screen is cleared.** `Pane.is_left_over` sorts them out by age.

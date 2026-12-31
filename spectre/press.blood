@@ -136,6 +136,43 @@ pub fn cut(words: str, room: u64) -> str {
     "${words[0..i]}…"
 }
 
+priv fn hex(n: u32) -> str {
+    let d = "0123456789ABCDEF"[(n % 16).to_u64()..(n % 16).to_u64() + 1].clone()
+    if n < 16 { d } else { "${hex(n / 16)}$d" }
+}
+
+/// What a line really holds, for a person who has to decide about it: what can't be seen gets a name, and
+/// blanks can't push the rest out of sight.
+pub fn plain(words: str) -> str {
+    let out = ""
+    let blanks: u64 = 0
+    let i: u64 = 0
+    while i < words.len() {
+        let c = std.text.scalar_at(words, i)
+        let one = std.text.from_scalar(c)
+        i += one.len()
+        let hidden = c < 32 && c != 10 && c != 9 || c >= 127 && c < 160 || c == 0xad || c == 0x61c || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c >= 0xe0000 && c <= 0xe0fff
+        let blank = c == 32 || c == 9 || c == 0xa0 || c >= 0x2000 && c <= 0x200a || c == 0x202f || c == 0x205f || c == 0x3000
+        blanks = if blank { blanks + 1 } else { 0 }
+        if blanks > 3 { continue }
+        if c == 10 { out.push(" ⏎ ") } else if hidden { out.push("‹${hex(c)}›") } else if blank { out.push(" ") } else { out.push(one) }
+    }
+    out
+}
+
+/// Cut in the middle: how it starts and how it ends both count.
+pub fn cut_middle(words: str, room: u64) -> str {
+    if std.text.str_width(words) <= room || room < 8 { return cut(words, room) }
+    "${cut(words, room - room / 3)}${cut_front(words, room / 3)}".replace("……", "…")
+}
+
+/// Of a link, whose page it is counts most, and that's the end of what stands before the first `/`.
+pub fn cut_link(link: str, room: u64) -> str {
+    let from = if (try std.text.find_from(link, "://", 0)) is .Ok(i) { i + 3 } else { 0 }
+    let to = std.text.find_byte_from(link, from, { b => b == '/' || b == '?' || b == '#' || b == '\\' }) ?? link.len()
+    if std.text.str_width(link[0..to]) + 1 <= room { cut(link, room) } else { cut_front(link[0..to].clone(), room) }
+}
+
 /// Cut at the start instead: of a folder, the end says most.
 pub fn cut_front(words: str, room: u64) -> str {
     let n = std.text.str_width(words)
@@ -225,7 +262,7 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
     if a.here() is .Some(i) {
         // What to say: a filled word, then a line, then something on the right with a mark before it.
         let (chip, chip_ink, words, right, went, typing): (str, u32, str, str, Option<Went>, bool) = match a.bar {
-            .Status => if a.link is .Some(l) { ("OPENS", p.look.live, l.goes.clone(), "", .None, false) } else if a.panes[i].life is .Ended { status } {
+            .Status => if a.link is .Some(l) { ("OPENS", p.look.live, cut_link(plain(l.goes), (std.num.max(at.w, gap * 8) - gap * 8) / p.labels.kind.cell_w), "", .None, false) } else if a.panes[i].life is .Ended { status } {
                 (if status is .Some(n) { "ENDED WITH $n" } else { "ENDED" }, p.look.bad, "The shell stopped.", "RETURN: NEW SHELL   ⌘W: CLOSE", .None, false)
             } else {
                 let folder = a.panes[i].folder()
@@ -234,8 +271,8 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
                 let (said, how) = if up > 0 { ("$up LINES UP   ⌘END: NEWEST", Option<Went>.None) } else if story(a.panes[i].job, a.zone) is .Some((t, w)) { (t, Option<Went>.Some(w)) } else { ("", Option<Went>.None) }
                 (if a.guards() { "PASSWORD" } else { "" }, p.look.live, short, said, how, false)
             }
-            .Find { needle, hits, at: k } => ("FIND", p.look.live, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}   RETURN: OLDER" }, .None, true)
-            .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, p.look.asks, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
+            .Find { needle, hits, at: k } => ("FIND", p.look.live, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}${if hits.len() >= MOST { "+" } else { "" }}   RETURN: OLDER" }, .None, true)
+            .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, p.look.asks, cut_middle(plain(text), (std.num.max(at.w, px(420.0, s)) - px(420.0, s)) / p.labels.kind.cell_w), "RETURN: PASTE   ESC: DON'T", .None, false)
             .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, p.look.asks, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
         }
         let come = if chip.is_empty() { p.stir.word(1, true) } else { p.stir.word(print_of(chip), a.calm) }
@@ -343,7 +380,10 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
         let look = with(common, with(snap.rows[r].key.id.raw(), snap.rows[r].key.gen.raw().to_u64()))
         look = with(look, print_of("${how.picked} ${how.link} ${how.cursor} ${how.mark} ${how.size} ${how.glows}"))
         if how.cursor is .Some(_) { look = with(look, print_of(a.panes[i].composing)) }
-        if mine { if a.bar is .Find { hits, at: k, .. } { for h in hits { if h.abs_row == row { look = with(look, h.start_col << 32 | h.end_col | (if hits[k] == h { 1 << 63 } else { 0 })) } } } }
+        if mine { if a.bar is .Find { hits, at: k, .. } {
+            let (from, to) = on_row(hits, row)
+            for n in from..to { look = with(look, hits[n].start_col << 32 | hits[n].end_col | (if n == k { 1 << 63 } else { 0 })) }
+        } }
         if p.screen.differs(slot, look) { p.row(a, snap.rows[r], how, mine) }
         slot += 1
     }
@@ -411,11 +451,15 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
     for r in s.runs { if r.style.has_attr(REVERSE) { p.band.fill(left + r.start_col * cw, 0, (r.end_col - r.start_col) * cw, ch, a.ink(how.pane, r.style.fg(), p.look.paper)) } }
     if how.picked is .Some((from, to)) { p.band.fill(left + from * cw, 0, (to - from) * cw, ch, p.look.picked) }
     let here: Option<(u64, u64)> = .None
-    if mine { if a.bar is .Find { hits, at: k, .. } { for h in hits { if h.abs_row == a.panes[how.pane].top() + how.r {
-        let end = std.num.min(h.end_col, how.g.cols)
-        if h == hits[k] { here = .Some((h.start_col, end)) }
-        p.band.fill(left + h.start_col * cw, 0, (std.num.max(end, h.start_col) - h.start_col) * cw, ch, if h == hits[k] { p.look.live } else { p.look.hit })
-    } } } }
+    if mine { if a.bar is .Find { hits, at: k, .. } {
+        let (from, to) = on_row(hits, a.panes[how.pane].top() + how.r)
+        for n in from..to {
+            let h = hits[n]
+            let end = std.num.min(h.end_col, how.g.cols)
+            if n == k { here = .Some((h.start_col, end)) }
+            p.band.fill(left + h.start_col * cw, 0, (std.num.max(end, h.start_col) - h.start_col) * cw, ch, if n == k { p.look.live } else { p.look.hit })
+        }
+    } }
     let y = how.g.y + how.r * ch
     for b in how.glows {
         let (from, to) = (std.num.max(b.y, y), std.num.min(b.y + b.h, y + ch))

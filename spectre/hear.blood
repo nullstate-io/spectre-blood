@@ -37,25 +37,24 @@ pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clo
 
 /// A path the way a shell wants it.
 pub fn quoted(path: str) -> str {
-    let plain = true
+    if path.is_empty() { return "''" }
     let odd = false
+    for i in 0..path.len() { if is_control(path.byte(i)) { odd = true } }
+    // One sign before each letter that means something is read the same way by every shell. A name can also hold
+    // a Return or a ^C, which would act instead of being typed. Written out, they don't.
+    let out = if odd { "$$'" } else { "" }
     for i in 0..path.len() {
         let c = path.byte(i)
-        if !(c >= 128 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '.' || c == '_' || c == '-') { plain = false }
-        if is_control(c) { odd = true }
-    }
-    if plain && !path.is_empty() { return path.clone() }
-    if !odd { return "'${path.replace("'", "'\\''")}'" }
-    // A name can hold a Return or a ^C, which would act instead of being typed. Written out, they don't.
-    let out = "$$'"
-    for i in 0..path.len() {
-        let c = path.byte(i)
-        if is_control(c) { out.push("\\${c / 64}${c / 8 % 8}${c % 8}") } else if c == '\'' || c == '\\' { out.push("\\${path[i..i + 1]}") } else if c < 128 { out.push(path[i..i + 1]) } else {
+        if is_control(c) { out.push("\\${c / 64}${c / 8 % 8}${c % 8}") } else if c < 128 {
+            let plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '.' || c == '_' || c == '-'
+            if if odd { c == '\'' || c == '\\' } else { !plain } { out.push("\\") }
+            out.push(path[i..i + 1])
+        } else if c >= 192 {
             // The rest of a letter came along with its first byte.
-            if c >= 192 { out.push(std.text.from_scalar(std.text.scalar_at(path, i))) }
+            out.push(std.text.from_scalar(std.text.scalar_at(path, i)))
         }
     }
-    "$out'"
+    if odd { "$out'" } else { out }
 }
 
 priv fn is_control(c: u8) -> bool { c < 32 || c == 127 }
@@ -141,7 +140,7 @@ priv fn App.paste(mut a: App, move text: str) needs { Shells } {
     let .Some(i) = a.here() else { return }
     // To a shell a lone Return is the end of a line as well.
     let safe = harmless(text).replace("\r\n", "\n").replace("\r", "\n")
-    let asks = !a.panes[i].term.modes().bracketed_paste
+    let asks = !a.panes[i].term.modes().bracketed_paste || !Shells.takes_lines(a.panes[i].shell)
     let lines: u64 = 1
     for k in 0..safe.len() { if safe.byte(k) == '\n' && k + 1 < safe.len() { lines += 1 } }
     if asks && safe.contains("\n") { a.bar = .Paste { text: safe, lines } } else { a.paste_now(i, safe) }
@@ -329,7 +328,10 @@ priv fn App.press(mut a: App, px_: f64, py: f64, button: mac.Button, clicks: u64
     let .Some(g) = a.grid_of(id) else { return }
     let (row, col) = a.cell_at(i, x, y)
     if mods.cmd {
-        if a.panes[i].link(row, col) is .Some(l) { Desk.open(l.1) }
+        // Only what the line below says. A program may have put another one there since.
+        let l = a.panes[i].link(row, col)
+        let shown = if a.link is .Some(k) && l is .Some((_, goes)) { k.pane == id && k.goes == goes } else { false }
+        if l is .Some((piece, goes)) { if shown { Desk.open(goes) } else { a.link = .Some(Link { pane: id, piece, goes }) } } else { a.link = .None }
         return
     }
     if x < g.x.to_f64() {

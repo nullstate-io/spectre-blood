@@ -49,6 +49,7 @@ pub struct Window {
     priv layer: u64
     priv inbox: u64
     priv mode: u64
+    priv quiet: bool
 }
 
 /// What the system calls back into. It only keeps notes; `next` reads them.
@@ -58,6 +59,8 @@ priv struct Inbox {
     typed: Option<str> = .None
     keying: bool = false
     composing: bool = false
+    /// Letters an input method isn't done with.
+    marked: str = ""
     /// Where an input method puts its list.
     caret: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// Redraws while the system holds on to the pointer, as it does while a window is being resized.
@@ -123,9 +126,14 @@ pub fn Window.open(title: str, w: f64, h: f64, menus: [Menu], hooks: Hooked, qui
     let files = given("public.file-url")
     let _ = Objc.get1(view, Objc.sel(c"registerForDraggedTypes:"), Objc.get1(Objc.class(c"NSArray"), Objc.sel(c"arrayWithObject:"), files))
     Core.release(files)
-    let me = Window { app, window, view, layer, inbox, mode: given("kCFRunLoopDefaultMode") }
+    let me = Window { app, window, view, layer, inbox, mode: given("kCFRunLoopDefaultMode"), quiet }
     me.name(title)
     me.menus(menus)
+    // A key that's held repeats. Otherwise the Mac offers accents, which a terminal can't put in afterwards.
+    let hold = given("ApplePressAndHoldEnabled")
+    let no = Objc.get1(Objc.class(c"NSNumber"), Objc.sel(c"numberWithInt:"), 0)
+    let _ = Objc.get1(defaults(), Objc.sel(c"registerDefaults:"), Objc.get2(Objc.class(c"NSDictionary"), Objc.sel(c"dictionaryWithObject:forKey:"), no, hold))
+    Core.release(hold)
     let _ = Objc.get(app, Objc.sel(c"finishLaunching"))
     let _ = Objc.get(window, Objc.sel(c"center"))
     // The Mac keeps the frame between runs under this name.
@@ -202,7 +210,17 @@ pub fn Window.next(w: Window, ms: Option<u64>) -> Event needs { Objc, Core } {
         let e = Objc.next_event(w.app, Objc.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), 0xffffffffffffffff, until, w.mode, true)
         if e == 0 { return .Woken }
         match Objc.get(e, Objc.sel(c"type")) {
-            10 => if w.key(e) is .Some(k) { return k }
+            10 => {
+                // One for another window, such as About, or for none isn't for the shell.
+                let to = Objc.get(e, Objc.sel(c"window"))
+                if to == w.window || to == 0 && w.quiet { if w.key(e) is .Some(k) { return k } } else { let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e) }
+            }
+            // ⌘ went down or up, which can make a link of what's under a pointer that didn't move.
+            12 => {
+                let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e)
+                let p = Objc.moved(w.view, Objc.sel(c"convertPoint:fromView:"), Objc.point(w.window, Objc.sel(c"mouseLocationOutsideOfEventStream")), 0)
+                return .Moved { x: p.x, y: p.y, mods: mods_of(e) }
+            }
             // Ours, from `mac_ready`, which left a note as well.
             15 => ()
             _ => { let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e) }

@@ -30,6 +30,14 @@ pub struct Pane {
     pub composing: str = ""
     /// What the shell hasn't taken yet.
     pub outbox: std.bytes.Bytes
+    /// What it printed that wasn't looked at yet.
+    pub inbox: std.bytes.Bytes
+    /// What the emulator would answer to questions in what was printed.
+    pub answers: Vec<u8> = []
+    /// This Mac's name, in small letters and without `.local`.
+    pub host: str = ""
+    /// Where the shell last said it is, by itself.
+    pub place: str = ""
     /// Something ended here while nobody looked, and whether it went well.
     pub news: Option<bool> = .None
     /// The program asked to finish its picture before it's shown, at this time.
@@ -49,10 +57,10 @@ const PAST: u64 = 48 * 1024 * 1024
 pub fn Pane.new(id: u64, shell: Shell, g: Grid, look: Look, now: u64) -> Pane {
     let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(g.rows, g.cols), scrollback: .Bytes(PAST) })
     term.set_palette(look.palette())
-    Pane { id, term, shell, born: now, outbox: std.bytes.Bytes.new(), snap: vt.Snapshot.empty() }
+    Pane { id, term, shell, born: now, outbox: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), snap: vt.Snapshot.empty() }
 }
 
-/// Reads what the shell printed. Answers to its questions go in the outbox.
+/// Reads what the shell printed. Answers to its questions go in `answers`.
 pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
     let news: Vec<News> = []
     p.term.feed(bytes)
@@ -62,7 +70,7 @@ pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
         match e {
             .Bell => news.push(.Bell)
             .Title(t) => p.title = t.clone()
-            .Reply(b) => p.outbox.push_bytes(b.view_of())
+            .Reply(b) => p.answers.push_bytes(b.view_of())
             .PaletteChanged { .. } => p.paint += 1
             .PromptMark(m) => match m {
                 .PromptStart => p.title = ""
@@ -75,7 +83,9 @@ pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
                     news.push(.Finished { status, took })
                 }
             }
-            .IconTitle(_) | .Cwd(_) | .OscExt(_) | .TmuxControl(_) => ()
+            // A command, such as a login somewhere else, can't know where the shell is.
+            .Cwd(at) => if !(p.job is .Running { .. }) { p.place = at.clone() }
+            .IconTitle(_) | .OscExt(_) | .TmuxControl(_) => ()
         }
     }
     p.held = if p.term.modes().sync_output { .Some(p.held ?? now) } else { .None }
@@ -84,10 +94,12 @@ pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
 
 /// The folder the shell is in; empty when it never said.
 pub fn Pane.folder(p: Pane) -> str {
-    let c = p.term.cwd()
-    if !c.starts_with("file://") { return c }
+    let c = p.place
+    if !c.starts_with("file://") { return if c.starts_with("/") { c.clone() } else { "" } }
     // Other shells send a link: a host, then the folder with its odd letters written as numbers.
     let .Some(at) = std.text.find_byte_from(c, 7, { b => b == '/' }) else { return "" }
+    let host = c[7..at].lower()
+    if !host.is_empty() && host != "localhost" && host.replace(".local", "") != p.host { return "" }
     let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(c[at..])) ?? []
     std.text.from_utf8_slice(bytes) ?? ""
 }
@@ -269,28 +281,51 @@ pub fn Pane.link(mut p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
     .Some((p.piece(first, from, to), uri))
 }
 
-/// Finds text in everything the pane holds. Capitals only matter when there are some in `needle`.
+/// More than anyone steps through.
+pub const MOST: u64 = 10000
+
+/// Finds text in everything the pane holds, the newest when it's there too often. Capitals only matter when
+/// there are some in `needle`.
 pub fn Pane.find(mut p: Pane, needle: str) -> Vec<vt.SearchMatch> {
     if needle.is_empty() { return [] }
-    if needle.lower() != needle { return p.term.find_all(needle) }
+    let strict = needle.lower() != needle
     // The newest rows can only be read while they're on show.
     let was = p.term.viewport_offset()
     p.term.scroll(.Bottom)
     let out: Vec<vt.SearchMatch> = []
     let past = p.term.scrollback_len()
     let wide = std.num.max(std.text.str_width(needle), 1)
-    for abs in 0..past + p.term.rows() {
+    let abs = past + p.term.rows()
+    while abs > 0 && out.len() < MOST {
+        abs -= 1
         let text = if abs < past { p.term.scrollback_row_text(abs) } else { p.term.row_text(abs - past) }
-        let from: u64 = 0
-        while (try std.text.find_fold_from(text, needle, from)) is .Ok(i) {
-            let col = std.text.str_width_range(text, 0, i)
-            out.push(vt.SearchMatch { abs_row: abs, start_col: col, end_col: col + wide })
+        let (from, col): (u64, u64) = (0, 0)
+        let line: Vec<vt.SearchMatch> = []
+        while from < text.len() {
+            let at: Option<u64> = if strict { (try std.text.find_from(text, needle, from)).ok() } else { (try std.text.find_fold_from(text, needle, from)).ok() }
+            let .Some(i) = at else { break }
+            col += std.text.str_width_range(text, from, i)
+            line.push(vt.SearchMatch { abs_row: abs, start_col: col, end_col: col + wide })
+            col += wide
             from = i + needle.len()
-            if from >= text.len() { break }
         }
+        for k in 0..line.len() { out.push(line[line.len() - 1 - k]) }
     }
     p.term.scroll(.Delta(was.to_i64()))
+    out.reverse()
     out
+}
+
+/// Which of these, which are in order, are on this row: the first and the one after the last.
+pub fn on_row(hits: [vt.SearchMatch], row: u64) -> (u64, u64) {
+    let (lo, hi): (u64, u64) = (0, hits.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if hits[mid].abs_row < row { lo = mid + 1 } else { hi = mid }
+    }
+    let end = lo
+    while end < hits.len() && hits[end].abs_row == row { end += 1 }
+    (lo, end)
 }
 
 /// The letter that starts in this cell of what's on show, or nothing.

@@ -48,6 +48,8 @@ pub struct App {
     pub frame: Frame = Frame {}
     pub places: Places
     pub home: str
+    /// What this Mac is called, as in `Pane.host`.
+    pub host: str = ""
     /// Seconds between here and Greenwich.
     pub zone: i64 = 0
     /// Points; the letters of the shell.
@@ -81,6 +83,12 @@ const SECOND: u64 = 1_000_000_000
 const LONG: u64 = 10 * SECOND
 /// What one shell may say before the others and the keyboard get their turn.
 const TURN: u64 = 512 * 1024
+/// Or how long the emulator may be busy with it: some bytes stand for thousands of letters.
+const SPELL: u64 = SECOND / 125
+/// How much is looked at in one piece. Every piece has a time and no piece holds more events than `vt` keeps.
+const PIECE: u64 = 700
+/// Answers a program doesn't read aren't kept past this many bytes.
+const OWED: u64 = 65536
 /// A program gets this long to finish its picture.
 const PATIENCE: u64 = SECOND / 5
 
@@ -151,6 +159,7 @@ pub fn App.new_pane(mut a: App) -> u64 needs { Shells, std.sys.Clock } {
     a.next += 1
     let started = Shells.start(Start { cwd, cols: g.cols, rows: g.rows, w: g.cols * f.cell_w, h: g.rows * f.cell_h })
     let p = Pane.new(id, started ?? Shell { raw: 0 }, g, LOOKS[a.look], std.sys.Clock.now())
+    p.host = a.host.clone()
     if started is .None {
         p.life = .Ended { status: .None }
         p.term.feed(std.bytes.of_str("Spectre couldn't start your shell.\r\n"))
@@ -193,7 +202,10 @@ pub fn App.go(mut a: App, to: u64) needs { Shells, Desk } {
 /// The person looks at another pane now.
 priv fn App.look(mut a: App) needs { Shells, Desk } {
     a.stale = true
-    for i in 0..a.panes.len() { if a.panes[i].id != a.tabs[a.at].focus { a.panes[i].composing = "" } }
+    for i in 0..a.panes.len() { if a.panes[i].id != a.tabs[a.at].focus && !a.panes[i].composing.is_empty() {
+        a.panes[i].composing = ""
+        Desk.drop_letters()
+    } }
     for id in a.tabs[a.at].tree.ids() { if a.pane_index(id) is .Some(p) { a.panes[p].news = .None } }
     Desk.name(a.tab_name(a.at))
     a.tell_focus()
@@ -246,7 +258,7 @@ pub fn App.running(a: App, ids: [u64]) -> u64 needs { Shells } {
 /// at its prompt says so too.
 pub fn App.is_busy(a: App, i: u64) -> bool needs { Shells } {
     match Shells.front(a.panes[i].shell) {
-        .Command => true
+        .Command { .. } => true
         .Prompt => a.panes[i].term.is_alt_screen()
         .Shell => a.panes[i].job is .Running { .. }
     }
@@ -340,7 +352,15 @@ pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
     for i in 0..a.panes.len() {
         if !(a.panes[i].life is .Running) { continue }
         let total: u64 = 0
+        let from = std.sys.Clock.now()
         while true {
+            if a.panes[i].inbox.len() > 0 {
+                if !a.look_through(i, now, from + SPELL) || total >= TURN {
+                    a.more = true
+                    break
+                }
+                continue
+            }
             buffer.clear()
             let said = Shells.read(a.panes[i].shell, mut buffer)
             if said is .Gone {
@@ -352,11 +372,7 @@ pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
                 break
             }
             total += buffer.len()
-            a.heard(i, buffer.view_of(), now)
-            if total >= TURN {
-                a.more = true
-                break
-            }
+            a.panes[i].inbox.push_bytes(buffer.view_of())
         }
         if a.panes[i].life is .Running { Shells.listen(a.panes[i].shell, a.panes[i].outbox.len() > 0) }
     }
@@ -365,11 +381,53 @@ pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
     a.see_off()
 }
 
+/// Goes through what a pane printed, piece by piece. False when time was up before the end.
+priv fn App.look_through(mut a: App, i: u64, now: u64, by: u64) -> bool needs { Shells, Desk, std.sys.Clock } {
+    let all = std.mem.replace(mut a.panes[i].inbox, std.bytes.Bytes.new())
+    while all.len() > 0 {
+        let n = std.num.min(all.len(), PIECE)
+        a.heard(i, all.view_of()[0..n], now)
+        all.consume(n)
+        if std.sys.Clock.now() >= by && all.len() > 0 { break }
+    }
+    a.panes[i].inbox = all
+    a.panes[i].inbox.len() == 0
+}
+
+/// Passes on what the emulator answers, but only to a program that may have asked. Anything that's printed
+/// can hold a question, also a file, and then the shell would find the answer typed at its prompt.
+priv fn App.answer(mut a: App, i: u64) needs { Shells } {
+    if a.panes[i].answers.is_empty() { return }
+    let said = std.mem.replace(mut a.panes[i].answers, [])
+    if !(a.panes[i].life is .Running) || a.panes[i].outbox.len() + said.len() > OWED { return }
+    let goes = match Shells.front(a.panes[i].shell) {
+        .Command { keys } => keys
+        // A shell asks as well. It gets what's only numbers.
+        .Prompt => is_numbers(said)
+        .Shell => false
+    }
+    if goes { a.send(i, said) }
+}
+
+/// Only reports such as `ESC [ ? 6 2 ; 4 c`, in which nobody can put words.
+pub fn is_numbers(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != 27 || i + 1 >= b.len() || b[i + 1] != '[' { return false }
+        i += 2
+        while i < b.len() && (b[i] >= '0' && b[i] <= '9' || b[i] == ';' || b[i] == '?' || b[i] == '>' || b[i] == '$') { i += 1 }
+        if i >= b.len() || !(b[i] == 'c' || b[i] == 'R' || b[i] == 'n' || b[i] == 'y' || b[i] == 'u') { return false }
+        i += 1
+    }
+    true
+}
+
 priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Desk, std.sys.Clock } {
     let id = a.panes[i].id
     let shown = a.grid_of(id) is .Some(_)
     let name = a.tab_name_of(id)
     let news = a.panes[i].feed(bytes, now, std.sys.Clock.wall().ns / 1_000_000_000)
+    a.answer(i)
     if shown { a.stale = true }
     if a.panes[i].job is .Running { since, .. } { if now > since + SECOND && Shells.front(a.panes[i].shell) is .Prompt && !a.panes[i].term.is_alt_screen() { a.panes[i].job = .Idle } }
     for n in news {

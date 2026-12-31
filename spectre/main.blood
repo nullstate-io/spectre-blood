@@ -34,6 +34,7 @@ pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, p
     let look = mac.kept("look")
     if look >= 1.0 && look < LOOKS.len().to_f64() { app.look = look.to_u64() }
     // The window says so when it gets the keyboard. A rehearsal never does and acts as if.
+    app.host = (std.sys.Env.hostname() ?? "").lower().replace(".local", "")
     app.focus = quiet
     app.calm = mac.is_calm()
     app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0

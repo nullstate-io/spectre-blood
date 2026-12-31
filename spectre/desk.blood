@@ -17,6 +17,8 @@ pub service Desk {
     fn caret(at: mac.Rect)
     fn keep_size(size: f64)
     fn keep_look(n: u64)
+    /// Drops letters an input method isn't done with.
+    fn drop_letters()
 }
 
 pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
@@ -32,4 +34,5 @@ pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
     fn caret(at: mac.Rect) { w.caret(at) }
     fn keep_size(size: f64) { mac.keep("size", size) }
     fn keep_look(n: u64) { mac.keep("look", n.to_f64()) }
+    fn drop_letters() { w.drop_letters() }
 }

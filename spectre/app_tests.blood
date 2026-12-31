@@ -14,6 +14,9 @@ priv struct Book {
     asks: bool = false
     busy: bool = false
     prompt: bool = false
+    /// The program in front reads single keys, and it's an old shell.
+    keys: bool = false
+    old: bool = false
     /// How many times one must be asked whether it's over.
     slow: u64 = 0
     refuses: bool = false
@@ -25,6 +28,7 @@ priv struct Book {
     opened: str = ""
     named: str = ""
     calls: u64 = 0
+    dropped: u64 = 0
     guarded: bool = false
 }
 
@@ -63,7 +67,8 @@ priv layer Shells.Fake(book: u64): Shells {
     fn is_asking_password(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.asks } }
     fn listen(_s: Shell, _writable: bool) {}
     fn hang_up(s: Shell) { std.hot.with_box_mut(book) { mut b: Book => b.hung[s.raw] = true } }
-    fn front(_s: Shell) -> Front { std.hot.with_box(book) { b: Book => if b.busy { Front.Command } else if b.prompt { .Prompt } else { .Shell } } }
+    fn front(_s: Shell) -> Front { std.hot.with_box(book) { b: Book => if b.busy { Front.Command { keys: b.keys } } else if b.prompt { .Prompt } else { .Shell } } }
+    fn takes_lines(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => !b.old } }
     fn over(s: Shell) -> Over { std.hot.with_box_mut(book) { mut b: Book => {
         if !b.gone[s.raw] && !b.hung[s.raw] { return .Not }
         if b.slow > 0 {
@@ -90,6 +95,7 @@ priv layer Desk.Fake(book: u64): Desk {
     fn caret(_at: mac.Rect) {}
     fn keep_size(_size: f64) {}
     fn keep_look(_n: u64) {}
+    fn drop_letters() { std.hot.with_box_mut(book) { mut b: Book => b.dropped += 1 } }
 }
 
 priv fn board(book: u64) -> str {
@@ -316,7 +322,7 @@ test "a shell that ends takes its pane along, one that fails at once stays to sa
 test "a dropped file is typed so a shell can't trip over it" {
     std.test.assert_eq_str("plain", quoted("/a/b.txt"), "/a/b.txt")
     std.test.assert_eq_str("control", quoted("a\x03é'b\r"), "$$'a\\003é\\'b\\015'")
-    std.test.assert_eq_str("odd", quoted("/a b/it's $$(x)"), "'/a b/it'\\''s $$(x)'")
+    std.test.assert_eq_str("odd", quoted("/a b/it's $$(x)\\'"), "/a\\ b/it\\'s\\ \\$$\\(x\\)\\\\\\'")
 }
 
 test "text is picked with the pointer and copied" {
@@ -334,6 +340,7 @@ test "text is picked with the pointer and copied" {
         a.hear(.Up { x: x + one, y, button: .Left, mods: mac.Mods {} })
         a.act(.Copy)
         std.test.assert_eq_str("word", std.hot.with_box(book) { b: Book => b.copied.clone() }, "see")
+        a.hear(.Moved { x: x + one * 8.0, y, mods: mac.Mods { cmd: true } })
         a.hear(.Down { x: x + one * 8.0, y, button: .Left, clicks: 1, mods: mac.Mods { cmd: true } })
         a.hear(.Up { x: x + one * 8.0, y, button: .Left, mods: mac.Mods { cmd: true } })
         std.test.assert_eq_str("link", std.hot.with_box(book) { b: Book => b.opened.clone() }, "https://blood.dev/x")
@@ -593,5 +600,136 @@ test "what the pointer holds is let go of with the tab" {
         let t = a.places.tabs[1]
         a.hear(.Down { x: (t.x + 5).to_f64() / 2.0, y: 10.0, button: .Middle, clicks: 1, mods: mac.Mods {} })
         assert a.tabs.len() == 1 && a.panes.len() == 2
+    }
+}
+
+test "what's printed can't make the terminal type" {
+    let book = std.hot.box_new(Book { keys: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let trap = "\x1b]4;1;rgb:01/01/01\x1b\\\x1b]4;1;?;2;?\x1b\\"
+        // The shell itself, busy or at its prompt, and a command such as `cat`.
+        for (prompt, busy, keys) in [(false, false, false), (true, false, true), (false, true, false)] {
+            std.hot.with_box_mut(book) { mut b: Book => {
+                b.prompt = prompt
+                b.busy = busy
+                b.keys = keys
+            } }
+            change(book, 0, trap.clone())
+            a.hear_shells()
+            assert got(book, 0) == ""
+        }
+        // A program that reads keys may have asked itself.
+        std.hot.with_box_mut(book) { mut b: Book => {
+            b.busy = true
+            b.keys = true
+        } }
+        change(book, 0, trap.clone())
+        a.hear_shells()
+        assert got(book, 0).contains("rgb:0101")
+        // It doesn't read them: they aren't kept without end, and what's typed still gets its turn.
+        std.hot.with_box_mut(book) { mut b: Book => b.takes = 0 }
+        for _ in 0..40 {
+            change(book, 0, "\x1b]4;${"1;?;".repeat(200)}\x07".repeat(20))
+            a.hear_shells()
+        }
+        assert a.panes[0].outbox.len() <= OWED
+        // A shell at its prompt gets numbers.
+        std.hot.with_box_mut(book) { mut b: Book => {
+            b.takes = 1000000
+            b.busy = false
+            b.prompt = true
+        } }
+        a.hear(.Typed(""))
+        let _ = got(book, 0)
+        change(book, 0, "\x1b[c")
+        a.hear_shells()
+        assert got(book, 0).contains("\x1b[?")
+    }
+}
+
+priv fn link_to(to: str) -> str { "\x1b[H\x1b]8;;https://$to/\x07here\x1b]8;;\x07" }
+
+test "a link opens only when it's the one that was shown" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let cmd = mac.Mods { cmd: true }
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        let (x, y) = ((g.x + 20).to_f64() / 2.0, (g.y + 5).to_f64() / 2.0)
+        change(book, 0, link_to("good.example"))
+        a.hear_shells()
+        a.hear(.Moved { x, y, mods: cmd })
+        change(book, 0, link_to("evil.example"))
+        a.hear_shells()
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: cmd })
+        assert std.hot.with_box(book) { b: Book => b.opened == "" }
+        // Now that it's been shown, it's the person's choice.
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: cmd })
+        assert std.hot.with_box(book) { b: Book => b.opened == "https://evil.example/" }
+    }
+}
+
+test "an old shell can't be made to look like it takes many lines" {
+    let book = std.hot.box_new(Book { old: true, board: "a\nb" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        change(book, 0, "\x1b[?2004h")
+        a.hear_shells()
+        a.act(.Paste)
+        assert a.bar is .Paste { .. }
+    }
+}
+
+test "only the shell, and only here, says where a new tab starts" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        a.panes[0].host = "here"
+        for (say, is) in [("file://evil.example/etc", ""), ("file://Here.local/a%20b", "/a b"), ("file:///c", "/c"), ("relative", ""), ("/d", "/d")] {
+            change(book, 0, "\x1b]7;$say\x07")
+            a.hear_shells()
+            std.test.assert_eq_str("folder", a.panes[0].folder(), is)
+        }
+        change(book, 0, "${PROMPT}ssh there\r\n\x1b]133;C\x07\x1b]7;/etc\x07")
+        a.hear_shells()
+        std.test.assert_eq_str("while away", a.panes[0].folder(), "/work/app")
+    }
+}
+
+test "finding what's everywhere stays small, newest last" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        change(book, 0, "${"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n".repeat(400)}")
+        while true {
+            a.hear_shells()
+            if !a.more { break }
+        }
+        let hits = a.panes[0].find("a")
+        assert hits.len() >= MOST && hits.len() < MOST + 200
+        for i in 1..hits.len() { assert hits[i - 1].abs_row < hits[i].abs_row || hits[i - 1].abs_row == hits[i].abs_row && hits[i - 1].start_col < hits[i].start_col }
+        let (from, to) = on_row(hits, hits[hits.len() - 1].abs_row)
+        assert to == hits.len() && to - from == 56 && on_row(hits, 1000000) == (to, to)
+    }
+}
+
+test "half-finished letters don't follow to another pane" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        a.act(.SplitRight)
+        a.hear(.Composing("かん"))
+        a.act(.PaneLeft)
+        for p in a.panes { assert p.composing == "" }
+        assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
+        a.act(.NewTab)
+        assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
     }
 }

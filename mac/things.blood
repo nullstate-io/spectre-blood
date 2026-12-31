@@ -67,6 +67,13 @@ pub fn whole_letters(fd: i32) needs { Core } {
 /// The group of programs that has a terminal line now. 0 or less when nobody does.
 pub fn in_front(fd: i32) -> i32 needs { Core } { Core.front_group(fd) }
 
+/// What a running program is called. Empty when it's gone.
+pub fn name_of(pid: i32) -> str needs { Core } {
+    let b: [u8; 64] = [0; 64]
+    let n = Core.name_of(pid, mut b, 64)
+    if n <= 0 { "" } else { std.bytes.to_str(b[0..std.num.min(n.to_u64(), 64)]) ?? "" }
+}
+
 /// Whether the program in front reads single keys, as a shell does at its prompt.
 pub fn takes_keys(fd: i32) -> bool needs { Core } {
     let t: [u64; 9] = [0; 9]

@@ -111,6 +111,7 @@ pub extern service Core {
     fn line_set(fd: i32, how: i32, t: [u64]) -> i32 = "tcsetattr"
 
     fn front_group(fd: i32) -> i32 = "tcgetpgrp"
+    fn name_of(pid: i32, @ptr mut into: [u8], n: u32) -> i32 = "proc_name"
     fn open(path: std.ffi.CStr, how: i32) -> i32 = "open"
     fn onto(fd: i32, to: i32) -> i32 = "dup2"
     fn shut(fd: i32) -> i32 = "close"

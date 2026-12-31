@@ -244,3 +244,12 @@ test "a new look starts above the window and ends below it" {
         for (end, from) in edges(900, 600, 2.0, 1.0, wet) { assert end >= 600 && from + 60 >= 600 }
     }
 }
+
+test "a person who has to decide sees what there is" {
+    std.test.assert_eq_str("blanks", plain("echo hi${" ".repeat(90)}; echo bad"), "echo hi   ; echo bad")
+    std.test.assert_eq_str("hidden", plain("a\u{202e}b\u{200b}c\nd"), "a‹202E›b‹200B›c ⏎ d")
+    let long = "https://accounts.google.com-${"a".repeat(80)}.evil.example/x"
+    assert cut_link(long, 40).ends_with(".evil.example") && cut_link("https://a.b/${"c".repeat(80)}", 40).starts_with("https://a.b/cc")
+    assert cut_middle("start ${"x".repeat(80)} end", 40).starts_with("start") && cut_middle("start ${"x".repeat(80)} end", 40).ends_with("end")
+    assert std.text.str_width(cut_middle("${"x".repeat(80)}", 40)) <= 40
+}

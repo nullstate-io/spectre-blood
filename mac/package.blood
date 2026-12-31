@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "@indirect", "objc_*", "sel_registerName", "class_addMethod", "class_addProtocol", "mac_*"
-            "CF*", "kCFTypeDictionary*", "CG*", "CT*", "IOSurface*", "memcpy", "tcgetattr", "tcsetattr", "tcgetpgrp", "open", "dup2", "close", "EnableSecureEventInput", "DisableSecureEventInput"
+            "CF*", "kCFTypeDictionary*", "CG*", "CT*", "IOSurface*", "memcpy", "tcgetattr", "tcsetattr", "tcgetpgrp", "proc_name", "open", "dup2", "close", "EnableSecureEventInput", "DisableSecureEventInput"
         ]
         macos: Link { frameworks: ["AppKit", "Carbon", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "IOSurface"] }
     }

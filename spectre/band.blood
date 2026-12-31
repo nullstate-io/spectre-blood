@@ -70,10 +70,12 @@ pub struct Letters {
     /// Where the plain ones are, plus one: 96 for each look.
     priv plain: Vec<u32>
     priv others: Map<str, u32>
+    priv bytes: u64 = 0
 }
 
 /// Past this many the least that can go wrong is to start over.
 const ROOM: u64 = 6000
+const BYTES: u64 = 24 * 1024 * 1024
 
 pub fn Letters.new(move kind: mac.Type) -> Letters { Letters { kind, plain: Vec.filled<u32>(384, 0), others: Map.new() } }
 
@@ -89,7 +91,8 @@ pub fn Letters.find(mut l: Letters, text: str, look: u64, cells: u64) -> u64 nee
     }
     let key = "$look$cells$text"
     if l.others.get_view(key) is .Some(at) { return at.to_u64() }
-    if l.pics.len() > ROOM {
+    if l.pics.len() > ROOM || l.bytes > BYTES {
+        l.bytes = 0
         l.pics.clear()
         l.others = Map.new()
         for i in 0..l.plain.len() { l.plain[i] = 0 }
@@ -114,7 +117,9 @@ priv fn Letters.make(mut l: Letters, text: str, look: u64, cells: u64) -> u64 ne
         if p.own_colors { for v in p.pixels { colors.push(whole(v)) } }
         l.pics.push(Pic { wide: p.wide, cover, colors })
     }
-    l.pics.len() - 1
+    let last = l.pics.len() - 1
+    l.bytes += l.pics[last].cover.len() + l.pics[last].colors.len() * 4
+    last
 }
 
 priv fn whole(v: u32) -> u32 {

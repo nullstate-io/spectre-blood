@@ -8,9 +8,10 @@ pub struct Shell { raw: u64 }
 @derive(Copy, Eq, Show)
 pub enum Said { Something, Nothing, Gone }
 
-/// Who has the terminal line: a command, the shell waiting at its prompt, or the shell doing something itself.
+/// Who has the terminal line: a command, which may read single keys, the shell waiting at its prompt, or the
+/// shell doing something itself.
 @derive(Copy, Eq, Show)
-pub enum Front { Command, Prompt, Shell }
+pub enum Front { Command { keys: bool }, Prompt, Shell }
 
 @derive(Copy, Eq, Show)
 pub enum Over { Not, Yes { status: Option<u32> } }
@@ -32,6 +33,9 @@ pub service Shells {
     /// Ends its line, as closing a window does. What it left running on purpose goes on. It's `over` later.
     fn hang_up(s: Shell)
     fn front(s: Shell) -> Front
+    /// Whether it's known to take pasted lines without running them when it says so. Old shells don't, and
+    /// anything they print can say so for them.
+    fn takes_lines(s: Shell) -> bool
     /// Whether it has ended. Lets go of it when it has: after that it's nobody's.
     fn over(s: Shell) -> Over
 }
@@ -49,7 +53,7 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
             set.push(("SPECTRE_ZDOTDIR", std.sys.Env.var("ZDOTDIR") ?? ""))
             set.push(("ZDOTDIR", dir))
         }
-        let cwd = if how.cwd.is_empty() || !(std.sys.Fs.exists(how.cwd) ?? false) { home } else { how.cwd.clone() }
+        let cwd = if !how.cwd.starts_with("/") || !(std.sys.Fs.exists("${how.cwd}/.") ?? false) { home } else { how.cwd.clone() }
         let options = pty.SpawnOptions { cwd, env: .Overlay { set, unset: ["TERM_SESSION_ID", "TERMINFO", "MallocMaxMagazines", "MallocSpaceEfficient"] }, size: size_of_grid(how.cols, how.rows, how.w, how.h) }
         let p = pty.Pty.spawn(program, ["-l"], options) catch { std.sys.IoError { .. } => return .None }
         let .Some(fd) = p.wait_handle().as_raw_fd() else {
@@ -121,7 +125,15 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         let own = h.p.process_id().raw()
         let keys = mac.takes_keys(h.k.fd)
         std.hot.box_put(s.raw, move h)
-        if first > 0 && first.to_u32() != own { .Command } else if keys { .Prompt } else { .Shell }
+        if first > 0 && first.to_u32() != own { .Command { keys } } else if keys { .Prompt } else { .Shell }
+    }
+
+    fn takes_lines(s: Shell) -> bool {
+        let h = std.hot.box_take<Held>(s.raw)
+        let first = mac.in_front(h.k.fd)
+        std.hot.box_put(s.raw, move h)
+        let name = mac.name_of(first)
+        !name.is_empty() && !" sh bash dash ksh csh tcsh ".contains(" $name ")
     }
 
     fn over(s: Shell) -> Over {
