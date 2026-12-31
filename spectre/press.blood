@@ -243,6 +243,15 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     let f = a.frame
     let id = a.panes[i].id
     let g = grid(at, (f.cell_w, f.cell_h), f.scale)
+    // Squeezed until not even one row fits: nothing of it may land on its neighbors.
+    if at.y + at.h < g.y + f.cell_h || at.x + at.w < g.x + f.cell_w {
+        if p.screen.differs(slot, 1) && at.w > 0 && at.h > 0 {
+            p.band.wipe(at.w, at.h, INK)
+            p.show(at.x, at.y)
+        }
+        slot += 1
+        return
+    }
     let snap = std.mem.replace(mut a.panes[i].snap, vt.Snapshot.empty())
     a.panes[i].term.snapshot_into(mut snap)
     let mine = a.tabs[a.at].focus == id
@@ -258,7 +267,8 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     let top = a.panes[i].top()
     let common = with(with(a.panes[i].term.instance_id(), a.panes[i].paint), snap.size.cols)
     let picked: Option<(vt.AbsPoint, vt.AbsPoint)> = if a.panes[i].term.selection() is .Some(s) { .Some(s.ordered()) } else { .None }
-    for r in 0..std.num.min(g.rows, snap.rows.len()) {
+    let rows = std.num.min(std.num.min(g.rows, snap.rows.len()), (at.y + at.h - g.y) / f.cell_h)
+    for r in 0..rows {
         let row = top + r
         let how = Row { pane: i, at, g, r, picked: .None, link: .None, cursor: .None, mark: a.panes[i].mark(row) }
         if picked is .Some((from, to)) { how.picked = part(from, to, row, g.cols) }
@@ -274,7 +284,7 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
         slot += 1
     }
     // Below it, and the bar that says how far back this is.
-    let end = g.y + g.rows * f.cell_h
+    let end = g.y + rows * f.cell_h
     if p.screen.differs(slot, 1) && at.y + at.h > end {
         p.band.wipe(at.w, at.y + at.h - end, INK)
         p.show(at.x, end)

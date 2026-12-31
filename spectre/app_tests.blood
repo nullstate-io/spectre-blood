@@ -323,3 +323,18 @@ test "text is picked with the pointer and copied" {
         std.test.assert_eq_str("link", std.hot.with_box(book) { b: Book => b.opened.clone() }, "https://blood.dev/x")
     }
 }
+
+test "a pane isn't split until nothing fits in it" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        for _i in 0..12 {
+            a.act(.SplitRight)
+            a.act(.SplitDown)
+        }
+        assert a.panes.len() > 3 && a.panes.len() < 12
+        for p in a.panes { assert p.term.cols() >= 8 && p.term.rows() >= 2 }
+    }
+}

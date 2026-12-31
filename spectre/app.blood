@@ -148,7 +148,10 @@ pub fn App.new_tab(mut a: App) needs { Shells, Desk, std.sys.Clock } {
     a.go(to)
 }
 
+/// Splits the pane in use, unless the halves would be too small to read anything in.
 pub fn App.split(mut a: App, across: bool) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(g) = a.grid_of(a.tabs[a.at].focus) else { return }
+    if across && g.cols < 24 || !across && g.rows < 6 { return }
     let .Some(id) = a.new_pane() else { return }
     let t = a.tabs[a.at].tree.clone()
     a.tabs[a.at] = Tab { tree: t.split(a.tabs[a.at].focus, across, id), focus: id }
