@@ -193,3 +193,54 @@ test "every look can be read, and good never looks like bad" {
         assert contrast(l.live, l.bad) >= 1.5
     }
 }
+
+test "a word of wide letters is one word" {
+    let cells: Vec<str> = ["a", " ", "日", "", "本", "", "語", "", " ", "", ""]
+    for at in 2..8 { assert word_in(cells, at) == (2, 7) }
+    assert word_in(cells, 0) == (0, 0)
+}
+
+test "keys without a letter don't act as control letters" {
+    assert stroke(110, "\x10", "\x10", mac.Mods {}, false) is .None
+    assert stroke(71, "\x1b", "\x1b", mac.Mods {}, false) is .None
+    assert stroke(105, "\u{f710}", "", mac.Mods {}, false) is .Some(vt.KeyEvent { key: .F(13), .. })
+    let t = vt.Terminal.new(5, 20)
+    let .Some(k) = stroke(11, "b", "B", mac.Mods { shift: true, left_alt: true }, false) else { return assert false }
+    let b = t.encode_key(k, .Left)
+    assert (std.bytes.to_str(b.view_of()) ?? "") == "\x1bB"
+}
+
+test "what moves comes to rest where it belongs" (seed: u64) {
+    let g = std.rand.seeded(seed)
+    let s = Stir.new()
+    let now: u64 = SECOND
+    let at: (u64, u64) = (0, 0)
+    for _ in 0..40 {
+        if g.below(3) == 0 { at = (g.below(1800), g.below(1100)) }
+        now += SECOND / 120
+        let dt = s.begin(now, false)
+        for b in s.follow(1, at, (16, 34), g.below(2) == 0, dt) { assert b.x < 20000 && b.y < 20000 && b.part <= 256 && b.h == 34 }
+        let _ = s.slide(at.0, 100, false, dt)
+    }
+    for _ in 0..120 {
+        now += SECOND / 120
+        let dt = s.begin(now, false)
+        let _ = s.follow(1, at, (16, 34), false, dt)
+        let _ = s.slide(at.0, 100, false, dt)
+    }
+    assert !s.moves && s.follow(1, at, (16, 34), true, 0.01).is_empty() && s.slide(at.0, 100, false, 0.01) == (at.0, 100)
+}
+
+test "a program that prints leaves no ghosts" {
+    let s = Stir.new()
+    let _ = s.follow(1, (0, 0), (16, 34), false, 0.01)
+    assert s.follow(1, (400, 340), (16, 34), false, 0.01).is_empty() && !s.moves
+    assert s.follow(1, (0, 0), (16, 34), true, 0.01).len() == 3 && s.moves
+}
+
+test "a new look starts above the window and ends below it" {
+    for wet in [true, false] {
+        for (end, from) in edges(900, 600, 2.0, 0.0, wet) { assert end < 60 && from == 0 }
+        for (end, from) in edges(900, 600, 2.0, 1.0, wet) { assert end >= 600 && from + 60 >= 600 }
+    }
+}

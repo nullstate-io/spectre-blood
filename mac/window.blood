@@ -230,9 +230,15 @@ priv fn Window.key(w: Window, e: u64) -> Option<Event> needs { Objc, Core } {
         return .None
     }
     let bare = said(Objc.get1(e, Objc.sel(c"charactersByApplyingModifiers:"), 0))
+    if mods.ctrl && !bare.is_empty() && bare.byte(0) >= 128 {
+        // On a Russian or Greek keyboard the key with ^C on it types another letter. The Mac knows which it is.
+        let meant = said(Objc.get(e, Objc.sel(c"characters")))
+        if meant.len() == 1 && meant.byte(0) < 32 { bare = std.text.from_scalar(meant.byte(0).to_u32() + if meant.byte(0) >= 1 && meant.byte(0) <= 26 { 96 } else { 64 }) }
+    }
     let again = Objc.is(e, Objc.sel(c"isARepeat"))
     // Control and the left option key belong to the shell; the right one types accents.
-    if mods.ctrl || mods.left_alt { return .Some(.Key { code, bare, text: "", mods, again }) }
+    if mods.ctrl { return .Some(.Key { code, bare, text: "", mods, again }) }
+    if mods.left_alt { return .Some(.Key { code, bare, text: if mods.shift { said(Objc.get1(e, Objc.sel(c"charactersByApplyingModifiers:"), SHIFT)) } else { "" }, mods, again }) }
     let was = std.hot.with_box_mut(w.inbox) { mut b: Inbox => {
         b.keying = true
         b.typed = .None

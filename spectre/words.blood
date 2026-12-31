@@ -9,13 +9,17 @@ priv fn sort_of(cell: str) -> u64 {
     if "_-./~@%+#=:?&".contains(cell) { 1 } else { 2 }
 }
 
+/// The second half of a wide letter belongs with the first.
+priv fn sort_at(cells: [str], i: u64) -> u64 { if is_half(cells, i) { sort_of(cells[i - 1]) } else { sort_of(cells[i]) } }
+priv fn is_half(cells: [str], i: u64) -> bool { cells[i].is_empty() && i > 0 && std.text.str_width(cells[i - 1]) == 2 }
+
 /// The first and last cell of the word at `at`.
 pub fn word_in(cells: [str], at: u64) -> (u64, u64) {
-    let k = sort_of(cells[at])
+    let k = sort_at(cells, at)
     if k == 2 { return (at, at) }
     let (from, to) = (at, at)
-    while from > 0 && sort_of(cells[from - 1]) == k { from -= 1 }
-    while to + 1 < cells.len() && sort_of(cells[to + 1]) == k { to += 1 }
+    while from > 0 && sort_at(cells, from - 1) == k { from -= 1 }
+    while to + 1 < cells.len() && sort_at(cells, to + 1) == k { to += 1 }
     // A sentence or a path in a message often ends right behind the word.
     while k == 1 && to > at && (cells[to] == "." || cells[to] == ":" || cells[to] == "?") { to -= 1 }
     (from, to)

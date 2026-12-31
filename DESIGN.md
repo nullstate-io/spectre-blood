@@ -74,3 +74,12 @@ to. No processor time when idle.
 Relay. Ink ground, paper text, square corners, one-pixel rules, Berkeley Mono, acid for what's chosen or
 went well. State is always a word or a shape as well as a color. No artwork behind the text: the owner had it
 removed from Terminal.
+
+## What moves
+
+Motion says what changed and never holds anything up. The cursor is at once where it belongs, and three ghosts
+come after it, thinner and fainter, as in the icon. They only follow a jump the person made with a key, so a
+program that prints leaves none. The chosen tab glides, the line over the pane with the keyboard and the word
+below grow into place, and a mark pops when its command is over. A new look comes down from the top; Blood
+runs. All of it is over within a second, then nothing is drawn. Reduce Motion turns it off. The springs are
+Blood's own `motion` package.

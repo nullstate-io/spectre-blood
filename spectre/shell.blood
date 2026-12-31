@@ -1,12 +1,19 @@
 /// Shells, and the little that's asked of them.
 namespace spectre
 
-/// A running shell. Whoever started it says `hang_up` or `bury` once.
+/// A running shell. Whoever started it asks until it's `over`.
 @derive(Copy, Eq, Show)
 pub struct Shell { raw: u64 }
 
 @derive(Copy, Eq, Show)
 pub enum Said { Something, Nothing, Gone }
+
+/// Who has the terminal line: a command, the shell waiting at its prompt, or the shell doing something itself.
+@derive(Copy, Eq, Show)
+pub enum Front { Command, Prompt, Shell }
+
+@derive(Copy, Eq, Show)
+pub enum Over { Not, Yes { status: Option<u32> } }
 
 pub struct Start { pub cwd: str, pub cols: u64, pub rows: u64, pub w: u64, pub h: u64 }
 
@@ -22,12 +29,11 @@ pub service Shells {
     fn is_asking_password(s: Shell) -> bool
     /// Wakes the window when there's something to read, or room to write.
     fn listen(s: Shell, writable: bool)
-    /// Asks it to end, as closing a window does. It has to be read until it's `Gone`, then buried.
+    /// Ends its line, as closing a window does. What it left running on purpose goes on. It's `over` later.
     fn hang_up(s: Shell)
-    /// A command has the terminal, whether or not the shell says so.
-    fn is_busy(s: Shell) -> bool
-    /// Lets go of one that's `gone`, or ends it now with all it started. Its exit status, when it had one.
-    fn bury(s: Shell, gone: bool) -> Option<u32>
+    fn front(s: Shell) -> Front
+    /// Whether it has ended. Lets go of it when it has: after that it's nobody's.
+    fn over(s: Shell) -> Over
 }
 
 priv struct Kept { heard: mac.Heard, fd: i32 }
@@ -104,28 +110,30 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
 
     fn hang_up(s: Shell) {
         let h = std.hot.box_take<Held>(s.raw)
-        h.p.signal(.Hangup) catch { std.sys.IoError { .. } => () }
+        h.k.heard.stop()
+        mac.hang_line(h.k.fd)
         std.hot.box_put(s.raw, move h)
     }
 
-    fn is_busy(s: Shell) -> bool {
+    fn front(s: Shell) -> Front {
         let h = std.hot.box_take<Held>(s.raw)
         let first = mac.in_front(h.k.fd)
         let own = h.p.process_id().raw()
+        let keys = mac.takes_keys(h.k.fd)
         std.hot.box_put(s.raw, move h)
-        first > 0 && first.to_u32() != own
+        if first > 0 && first.to_u32() != own { .Command } else if keys { .Prompt } else { .Shell }
     }
 
-    fn bury(s: Shell, gone: bool) -> Option<u32> {
+    fn over(s: Shell) -> Over {
+        let h = std.hot.box_take<Held>(s.raw)
+        let ended = h.p.try_wait()
+        std.hot.box_put(s.raw, move h)
+        let .Some(how) = ended else { return .Not }
         let Held { p, k } = std.hot.box_into_inner<Held>(s.raw)
         k.heard.stop()
-        // It closes the line a moment before it's over. Ending it in that moment would also end what it
-        // left running on purpose.
-        if gone { for _i in 0..100 {
-            if p.try_wait() is .Some(_) { break }
-            std.sys.Clock.sleep(std.time.millis(1))
-        } }
-        pty.Pty.kill_and_close(move p).code()
+        // It has ended, so this only closes the line.
+        let _ = pty.Pty.kill_and_close(move p)
+        .Yes { status: how.code() }
     }
 }
 
@@ -151,13 +159,14 @@ if [[ -n "$SPECTRE_ZDOTDIR" ]]; then export ZDOTDIR="$SPECTRE_ZDOTDIR"; else uns
 unset SPECTRE_ZDOTDIR
 [[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
 if [[ -o interactive ]]; then
+  typeset -g _spectre_ran=
   _spectre_before() {
     local ended=$?
     [[ -n "$_spectre_ran" ]] && printf '\e]133;D;%d\a' $ended
-    _spectre_ran=
+    typeset -g _spectre_ran=
     printf '\e]7;%s\a\e]133;A\a' "$PWD"
   }
-  _spectre_after() { _spectre_ran=1; printf '\e]133;C\a' }
+  _spectre_after() { typeset -g _spectre_ran=1; printf '\e]133;C\a' }
   typeset -ga precmd_functions preexec_functions
   precmd_functions=(_spectre_before $precmd_functions)
   preexec_functions=(_spectre_after $preexec_functions)

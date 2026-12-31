@@ -46,7 +46,7 @@ pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, p
 
 /// Sleeps until something happens and does it. False when there's nothing left to do.
 pub fn go_on(whole: u64) -> bool needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let (ms, done, window) = std.hot.with_box(whole) { w: Whole => (w.app.wait(std.sys.Clock.now(), w.drawn), w.app.done && !w.app.is_leaving(), w.window) }
+    let (ms, done, window) = std.hot.with_box(whole) { w: Whole => (w.app.wait(std.sys.Clock.now(), w.drawn), w.app.done, w.window) }
     if done { return false }
     turn(whole, .Some(window.next(ms)))
     true

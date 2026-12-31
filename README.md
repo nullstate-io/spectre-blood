@@ -4,13 +4,15 @@ A small, free terminal for the Mac, written in [Blood](https://github.com/anomal
 says what it is and why.
 
 ![Spectre in the Relay look](pictures/relay.png)
+![The Blood look running down over it](pictures/pour.png)
 ![Spectre in the Blood look](pictures/blood.png)
 
 - Tabs, splits and Find.
 - A mark beside each command says if it worked (zsh). ⇧⌘C copies what the last one printed.
 - It asks before a paste that would run something, and before closing what's still running.
 - A link shows where it goes before it opens.
-- Two looks, Relay and Blood, in the View menu.
+- Two looks, Relay and Blood, in the View menu. The cursor leaves ghosts behind. The Mac's Reduce Motion
+  setting keeps everything still.
 - No account, no telemetry, and it never goes online by itself.
 
 ## Get it

@@ -29,7 +29,7 @@ pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clo
             a.tell_focus()
             a.guard()
         }
-        .Woken => if a.grip is .Text { x, y, .. } { a.pull(x, y, .Left, mac.Mods {}) }
+        .Woken => if a.grip is .Text { x, y, pane, .. } && a.outside(pane, y) != 0 { a.pull(x, y, .Left, mac.Mods {}) }
         .Resized => a.stale = true
         .Close | .Quit => a.ask_to_end(.All)
     }
@@ -75,6 +75,8 @@ priv fn harmless(text: str) -> str {
 pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
     let .Some(i) = a.here() else { return }
     let n = a.tabs.len()
+    // While a question waits, what would answer to the shell instead waits as well.
+    if a.asks() && (what is .Paste | .Clear | .Find | .FindNext | .FindBack) { return }
     a.stale = true
     match what {
         .NewTab => a.new_tab()
@@ -89,8 +91,8 @@ pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
         .Paste => a.paste(Desk.pasted())
         .Clear => {
             a.panes[i].term.clear_scrollback()
-            // The shell clears its own screen and writes its prompt again.
-            a.send(i, [12])
+            // The shell clears its own screen and writes its prompt again. A command would take it for typing.
+            if a.bar is .Status && a.panes[i].life is .Running && !a.is_busy(i) && !a.guards() { a.send(i, [12]) }
         }
         .Find => a.bar = .Find { needle: "", hits: [], at: 0 }
         .FindNext => a.find_step(true)
@@ -112,6 +114,9 @@ pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
         .PaneDown => a.walk(.Down)
     }
 }
+
+/// A question is open.
+pub fn App.asks(a: App) -> bool { a.bar is .Paste { .. } | .Sure { .. } }
 
 priv fn App.walk(mut a: App, way: Way) needs { Shells, Desk } {
     if beside(a.places.panes, a.tabs[a.at].focus, way) is .Some(id) { a.focus_on(id) }
@@ -200,7 +205,7 @@ priv fn App.key(mut a: App, code: u16, bare: str, text: str, mods: mac.Mods, aga
                 a.find_step(mods.shift)
             } else if code == DELETE {
                 a.look_for(if needle.is_empty() || mods.left_alt { "" } else { needle[0..std.text.prev_grapheme(needle, needle.len())].clone() })
-            } else if text.is_empty() || text.byte(0) < 32 { a.bar = .Find { needle, hits, at } } else { a.look_for("$needle$text") }
+            } else if text.is_empty() || text.byte(0) < 32 || mods.left_alt { a.bar = .Find { needle, hits, at } } else { a.look_for("$needle$text") }
         }
         .Paste { text: what, lines } => {
             a.stale = true
@@ -287,7 +292,7 @@ pub fn App.outside(a: App, id: u64, y: f64) -> i64 {
 /// Tells the program in a pane about the pointer. False when it doesn't want to know, or when shift says
 /// that it's not for the program.
 priv fn App.tell(mut a: App, i: u64, x: f64, y: f64, button: vt.MouseButton, action: vt.MouseAction, mods: mac.Mods) -> bool needs { Shells } {
-    if mods.shift || a.panes[i].term.modes().mouse_tracking is .None { return false }
+    if mods.shift || a.asks() || a.panes[i].term.modes().mouse_tracking is .None { return false }
     let (row, col) = a.cell_at(i, x, y)
     let .Some(g) = a.grid_of(a.panes[i].id) else { return false }
     let e = vt.MouseEvent {
@@ -306,7 +311,7 @@ priv fn App.press(mut a: App, px_: f64, py: f64, button: mac.Button, clicks: u64
     if a.places.strip.has(x, y) {
         for k in 0..a.places.tabs.len() {
             if !a.places.tabs[k].has(x, y) { continue }
-            if k == a.tabs.len() { a.new_tab() } else if button is .Middle { a.ask_to_end(.Pane(a.tabs[k].focus)) } else { a.go(k) }
+            if k == a.tabs.len() { a.new_tab() } else if button is .Middle { a.ask_to_end(.Tab(a.tabs[k].focus)) } else { a.go(k) }
             return
         }
         if clicks == 2 { Desk.zoom() } else { Desk.drag() }
@@ -411,21 +416,23 @@ priv fn App.wheel(mut a: App, px_: f64, py: f64, lines: f64, fine: bool, mods: m
     let .Some(i) = a.pane_index(id) else { return }
     // A trackpad counts points; a wheel counts lines, and three at a time feels right.
     let sum = a.panes[i].scrolled + if fine { lines * a.frame.scale / a.frame.cell_h.to_f64() } else { lines * 3.0 }
-    let whole = sum.trunc()
-    a.panes[i].scrolled = sum - whole
-    let n = whole.to_i64()
-    if n == 0 { return }
     let m = a.panes[i].term.modes()
+    // Programs such as `less` hear arrow keys, which `vt` sends three at a time.
+    let keys = m.screen is .Alternate && (mods.shift || m.mouse_tracking is .None)
+    let step = if keys { 3.0 } else { 1.0 }
+    let whole = (sum / step).trunc()
+    a.panes[i].scrolled = sum - whole * step
+    let n = whole.to_i64()
+    if n == 0 || a.asks() && m.screen is .Alternate { return }
     let button: vt.MouseButton = if n > 0 { .WheelUp } else { .WheelDown }
     let times = std.num.min(n.unsigned_abs(), 20)
     if !mods.shift && !(m.mouse_tracking is .None) {
         for _ in 0..times { let _ = a.tell(i, x, y, button, .Press, mods) }
         return
     }
-    if m.screen is .Alternate {
-        // Programs such as `less` hear arrow keys, which `vt` sends three at a time.
+    if keys {
         let b = a.panes[i].term.encode_mouse(vt.MouseEvent { button, col: 0, row: 0 })
-        for _ in 0..(times + 2) / 3 { a.send(i, b.view_of()) }
+        for _ in 0..times { a.send(i, b.view_of()) }
         return
     }
     a.panes[i].term.scroll(.Delta(n))

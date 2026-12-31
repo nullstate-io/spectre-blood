@@ -14,7 +14,12 @@ pub enum Bar {
 }
 
 @derive(Copy, Eq, Show)
-pub enum End { Pane(u64), All }
+pub enum End {
+    Pane(u64)
+    /// The tab with this pane, and all in it.
+    Tab(u64)
+    All
+}
 
 /// What the pointer has hold of.
 @derive(Copy, Eq)
@@ -62,8 +67,8 @@ pub struct App {
     /// A shell has more to say than fit in one turn.
     pub more: bool = false
     pub done: bool = false
-    /// Shells that were asked to end, and when they're made to.
-    leaving: Vec<(Shell, u64)> = []
+    /// Shells whose line is gone and that aren't over yet.
+    leaving: Vec<Shell> = []
     next: u64 = 1
     guarded: bool = false
     /// The pane that was told it has the keyboard.
@@ -168,6 +173,9 @@ pub fn App.split(mut a: App, across: bool) needs { Shells, Desk, std.sys.Clock }
     let id = a.new_pane()
     let t = a.tabs[a.at].tree.clone()
     a.tabs[a.at] = Tab { tree: t.split(a.tabs[a.at].focus, across, id), focus: id }
+    // A question was about the pane that had the keyboard.
+    a.bar = .Status
+    a.grip = .Nothing
     a.place()
     a.look()
 }
@@ -176,6 +184,7 @@ pub fn App.split(mut a: App, across: bool) needs { Shells, Desk, std.sys.Clock }
 pub fn App.go(mut a: App, to: u64) needs { Shells, Desk } {
     a.at = to
     a.bar = .Status
+    a.grip = .Nothing
     a.link = .None
     a.place()
     a.look()
@@ -184,6 +193,7 @@ pub fn App.go(mut a: App, to: u64) needs { Shells, Desk } {
 /// The person looks at another pane now.
 priv fn App.look(mut a: App) needs { Shells, Desk } {
     a.stale = true
+    for i in 0..a.panes.len() { if a.panes[i].id != a.tabs[a.at].focus { a.panes[i].composing = "" } }
     for id in a.tabs[a.at].tree.ids() { if a.pane_index(id) is .Some(p) { a.panes[p].news = .None } }
     Desk.name(a.tab_name(a.at))
     a.tell_focus()
@@ -228,12 +238,27 @@ pub fn App.guards(a: App) -> bool { a.guarded }
 /// How many commands run in these panes. Not every shell says so, so the Mac is asked too.
 pub fn App.running(a: App, ids: [u64]) -> u64 needs { Shells } {
     let n: u64 = 0
-    for id in ids { if a.pane_index(id) is .Some(p) { if a.panes[p].life is .Running && (a.panes[p].job is .Running { .. } || Shells.is_busy(a.panes[p].shell)) { n += 1 } } }
+    for id in ids { if a.pane_index(id) is .Some(p) { if a.panes[p].life is .Running && a.is_busy(p) { n += 1 } } }
     n
 }
 
+/// A shell that was replaced, as by `exec zsh`, never says that its last command is over. Waiting for a key
+/// at its prompt says so too.
+pub fn App.is_busy(a: App, i: u64) -> bool needs { Shells } {
+    match Shells.front(a.panes[i].shell) {
+        .Command => true
+        .Prompt => a.panes[i].term.is_alt_screen()
+        .Shell => a.panes[i].job is .Running { .. }
+    }
+}
+
+priv fn App.tab_with(a: App, id: u64) -> Vec<u64> {
+    for t in a.tabs { if t.tree.ids().contains(id) { return t.tree.ids() } }
+    []
+}
+
 pub fn App.ask_to_end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
-    let ids: Vec<u64> = match end { .Pane(id) => [id], .All => { let all: Vec<u64> = []; for p in a.panes { all.push(p.id) }; all } }
+    let ids: Vec<u64> = match end { .Pane(id) => [id], .Tab(id) => a.tab_with(id), .All => { let all: Vec<u64> = []; for p in a.panes { all.push(p.id) }; all } }
     let running = a.running(ids)
     if running == 0 { a.end(end) } else {
         a.bar = .Sure { end, running }
@@ -245,9 +270,12 @@ pub fn App.end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
     a.bar = .Status
     match end {
         .Pane(id) => a.drop_pane(id)
+        .Tab(id) => for one in a.tab_with(id) { a.drop_pane(one) }
         .All => {
-            for p in a.panes { if p.life is .Running { a.leaving.push((p.shell, std.sys.Clock.now() + SECOND)) } }
-            for l in a.leaving { Shells.hang_up(l.0) }
+            for p in a.panes { if p.life is .Running {
+                Shells.hang_up(p.shell)
+                a.leaving.push(p.shell)
+            } }
             a.panes.clear()
             a.tabs.clear()
             a.done = true
@@ -263,7 +291,7 @@ pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } 
     let .Ok(p) = try a.panes.remove(i) else { return }
     if p.life is .Running {
         Shells.hang_up(p.shell)
-        a.leaving.push((p.shell, std.sys.Clock.now() + SECOND))
+        a.leaving.push(p.shell)
     }
     a.grip = .Nothing
     a.link = .None
@@ -334,7 +362,7 @@ pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
     }
     for id in over { a.drop_pane(id) }
     a.guard()
-    a.see_off(now)
+    a.see_off()
 }
 
 priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Desk, std.sys.Clock } {
@@ -343,6 +371,7 @@ priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Des
     let name = a.tab_name_of(id)
     let news = a.panes[i].feed(bytes, now, std.sys.Clock.wall().ns / 1_000_000_000)
     if shown { a.stale = true }
+    if a.panes[i].job is .Running { since, .. } { if now > since + SECOND && Shells.front(a.panes[i].shell) is .Prompt && !a.panes[i].term.is_alt_screen() { a.panes[i].job = .Idle } }
     for n in news {
         if n is .Finished { status, took } { if !shown { a.panes[i].news = .Some(status == 0) } else if !a.focus && took >= LONG { Desk.call() } }
         if n is .Bell { if !a.focus { Desk.call() } else if !shown { a.panes[i].news = .Some(a.panes[i].news ?? true) } }
@@ -360,29 +389,33 @@ priv fn App.tab_name_of(a: App, id: u64) -> str {
 }
 
 /// A shell ended by itself. Its pane goes too, unless it ended so soon that something must be wrong.
-priv fn App.lost(mut a: App, i: u64, now: u64, mut over: Vec<u64>) needs { Shells } {
-    let status = Shells.bury(a.panes[i].shell, true)
+priv fn App.lost(mut a: App, i: u64, now: u64, mut over: Vec<u64>) needs { Shells, std.sys.Clock } {
+    let status: Option<u32> = .None
+    let ended = false
+    // It closes the line a moment before it's over.
+    for _ in 0..50 {
+        if Shells.over(a.panes[i].shell) is .Yes { status: s } {
+            status = s
+            ended = true
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    if !ended {
+        Shells.hang_up(a.panes[i].shell)
+        a.leaving.push(a.panes[i].shell)
+    }
     a.panes[i].life = .Ended { status }
     a.stale = true
     if now - a.panes[i].born > 2 * SECOND || status == .Some(0) { over.push(a.panes[i].id) }
 }
 
-/// Lets go of shells that were asked to end.
-priv fn App.see_off(mut a: App, now: u64) needs { Shells } {
-    let left: Vec<(Shell, u64)> = []
-    let rest = std.bytes.Bytes.new()
-    for (s, by) in a.leaving {
-        rest.clear()
-        let gone = Shells.read(s, mut rest) is .Gone
-        if gone || now >= by { let _ = Shells.bury(s, gone) } else {
-            Shells.listen(s, false)
-            left.push((s, by))
-        }
-    }
+/// Lets go of shells that are over by now. One that takes long isn't hurried: it may be saving something.
+priv fn App.see_off(mut a: App) needs { Shells } {
+    let left: Vec<Shell> = []
+    for s in a.leaving { if Shells.over(s) is .Not { left.push(s) } }
     a.leaving = left
 }
-
-pub fn App.is_leaving(a: App) -> bool { !a.leaving.is_empty() }
 
 /// How long `next` may sleep, in milliseconds, when nothing happens by itself. `drawn` is when the picture
 /// was last drawn.
@@ -390,7 +423,6 @@ pub fn App.wait(a: App, now: u64, drawn: u64) -> Option<u64> {
     if a.more { return .Some(0) }
     let by: Option<u64> = .None
     if a.stale { by = .Some(std.num.max(a.due(drawn), now)) }
-    for (_, end) in a.leaving { by = .Some(std.num.min(by ?? end, end)) }
     if a.grip is .Text { y, pane, .. } { if a.outside(pane, y) != 0 { by = .Some(std.num.min(by ?? now + SECOND / 25, now + SECOND / 25)) } }
     let .Some(t) = by else { return .None }
     .Some(if t <= now { 0 } else { (t - now) / 1_000_000 + 1 })

@@ -202,14 +202,30 @@ pub fn Pane.last_output(p: Pane) -> Option<vt.Selection> {
     .None
 }
 
-/// A line as it was before it was cut to fit: the letters of every row it takes, and the row on show it
-/// starts on.
-priv fn Pane.whole_line(p: Pane, row: u64) -> (Vec<str>, u64) {
-    let (first, last) = (row, row)
-    while first > 0 && p.term.row_wrapped(first - 1) { first -= 1 }
-    while last + 1 < p.term.rows() && p.term.row_wrapped(last) { last += 1 }
+/// How far a line is followed up and down.
+const FAR: u64 = 200
+
+/// Scrolls until this row can be read, and says which one it is on show.
+priv fn Pane.bring(mut p: Pane, row: u64) -> u64 {
+    let (top, rows) = (p.top(), p.term.rows())
+    if row < top { p.term.scroll(.Delta((top - row).to_i64())) } else if row >= top + rows { p.term.scroll(.Delta(-(row + 1 - top - rows).to_i64())) }
+    row - std.num.min(p.top(), row)
+}
+
+/// A line as it was before it was cut to fit: the letters of every row it takes, on show or not, and the
+/// row it starts on.
+priv fn Pane.whole_line(mut p: Pane, row: u64) -> (Vec<str>, u64) {
+    let was = p.term.viewport_offset()
+    let (first, last) = (p.top() + row, p.top() + row)
+    let here = first
+    while first > 0 && here - first < FAR && p.term.row_wrapped(p.bring(first - 1)) { first -= 1 }
+    while last + 1 < p.term.total_rows() && last - here < FAR && p.term.row_wrapped(p.bring(last)) { last += 1 }
     let out: Vec<str> = []
-    for r in first..last + 1 { for c in 0..p.term.cols() { out.push(letter_at(p.term, r, c)) } }
+    for abs in first..last + 1 {
+        let r = p.bring(abs)
+        for c in 0..p.term.cols() { out.push(letter_at(p.term, r, c)) }
+    }
+    p.term.scroll(.Delta(was.to_i64() - p.term.viewport_offset().to_i64()))
     (out, first)
 }
 
@@ -218,25 +234,25 @@ priv fn Pane.whole_line(p: Pane, row: u64) -> (Vec<str>, u64) {
 pub struct Piece { pub from: vt.AbsPoint, pub to: vt.AbsPoint }
 
 priv fn Pane.piece(p: Pane, first: u64, from: u64, to: u64) -> Piece {
-    let (top, cols) = (p.top() + first, p.term.cols())
-    Piece { from: vt.AbsPoint.new(top + from / cols, from % cols), to: vt.AbsPoint.new(top + to / cols, to % cols) }
+    let cols = p.term.cols()
+    Piece { from: vt.AbsPoint.new(first + from / cols, from % cols), to: vt.AbsPoint.new(first + to / cols, to % cols) }
 }
 
 /// The word at a cell on show.
-pub fn Pane.word(p: Pane, row: u64, col: u64) -> Piece {
+pub fn Pane.word(mut p: Pane, row: u64, col: u64) -> Piece {
     let (cells, first) = p.whole_line(row)
-    let at = (row - first) * p.term.cols() + col
+    let at = (p.top() + row - first) * p.term.cols() + col
     let (from, to) = word_in(cells, at)
     p.piece(first, from, to)
 }
 
-pub fn Pane.line(p: Pane, row: u64) -> Piece {
+pub fn Pane.line(mut p: Pane, row: u64) -> Piece {
     let (cells, first) = p.whole_line(row)
     p.piece(first, 0, cells.len() - 1)
 }
 
 /// The link at a cell on show, and where it goes.
-pub fn Pane.link(p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
+pub fn Pane.link(mut p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
     if p.term.hyperlink_at(row, col) is .Some(h) {
         let (from, to) = (col, col)
         while from > 0 && p.term.hyperlink_at(row, from - 1) == .Some(h.clone()) { from -= 1 }
@@ -244,10 +260,10 @@ pub fn Pane.link(p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
         // A program names these itself and can hide anything behind any word, a program on this Mac too.
         let goes = h.uri.lower()
         if !goes.starts_with("https://") && !goes.starts_with("http://") && !goes.starts_with("mailto:") { return .None }
-        return .Some((p.piece(row, from, to), h.uri.clone()))
+        return .Some((p.piece(p.top() + row, from, to), h.uri.clone()))
     }
     let (cells, first) = p.whole_line(row)
-    let .Some((from, to)) = link_in(cells, (row - first) * p.term.cols() + col) else { return .None }
+    let .Some((from, to)) = link_in(cells, (p.top() + row - first) * p.term.cols() + col) else { return .None }
     let uri = ""
     for i in from..to + 1 { uri.push(cells[i]) }
     .Some((p.piece(first, from, to), uri))

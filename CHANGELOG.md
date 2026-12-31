@@ -3,7 +3,16 @@
 ## 2.1.0 (2026-12-31)
 
 - A second look, Blood: View, Blood Look. It's remembered.
+- It moves: the cursor leaves ghosts behind, tabs glide, marks pop, and Blood runs down the window. The Mac's
+  Reduce Motion turns that off, and nothing of it holds up a key.
 - When a shell can't start, the window says so. Return tries again.
+- Closing a tab ends what a closing window ends and no more. Jobs left running on purpose go on, and a shell
+  that takes long to end isn't cut short.
+- ^C and the like work on keyboards with other alphabets. Option and shift together, F13 to F20, Clear and the
+  menu key do what they should.
+- Nothing reaches a shell while a question is open, and a paste can't end up in another shell.
+- Links and lines are followed past the edge of what's on show. Words of wide letters are picked whole.
+- A cleared screen takes its marks along. `exec zsh` isn't a command that runs forever.
 
 ## 2.0.0 (2026-12-31)
 

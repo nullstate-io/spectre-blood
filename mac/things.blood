@@ -67,6 +67,21 @@ pub fn whole_letters(fd: i32) needs { Core } {
 /// The group of programs that has a terminal line now. 0 or less when nobody does.
 pub fn in_front(fd: i32) -> i32 needs { Core } { Core.front_group(fd) }
 
+/// Whether the program in front reads single keys, as a shell does at its prompt.
+pub fn takes_keys(fd: i32) -> bool needs { Core } {
+    let t: [u64; 9] = [0; 9]
+    Core.line_get(fd, mut t) == 0 && t[3] & 0x100 == 0
+}
+
+/// Ends a terminal line while `fd` stays in use for its owner to close. The system tells the shell and the
+/// command in front, as it does when any terminal's window goes away, and nobody else.
+pub fn hang_line(fd: i32) needs { Core } {
+    let nowhere = Core.open(c"/dev/null", 2)
+    if nowhere < 0 { return }
+    let _ = Core.onto(nowhere, fd)
+    let _ = Core.shut(nowhere)
+}
+
 /// What the system hands out until `drain` is let go of then, not when the app ends.
 pub fn pool() -> u64 needs { Objc } { Objc.pool() }
 pub fn drain(pool: u64) needs { Objc } { Objc.drain(pool) }

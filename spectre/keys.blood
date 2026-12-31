@@ -67,11 +67,14 @@ pub fn stroke(code: u16, bare: str, text: str, mods: mac.Mods, again: bool) -> O
         123 => .Some(.Left), 124 => .Some(.Right), 125 => .Some(.Down), 126 => .Some(.Up)
         122 => .Some(.F(1)), 120 => .Some(.F(2)), 99 => .Some(.F(3)), 118 => .Some(.F(4)), 96 => .Some(.F(5)), 97 => .Some(.F(6))
         98 => .Some(.F(7)), 100 => .Some(.F(8)), 101 => .Some(.F(9)), 109 => .Some(.F(10)), 103 => .Some(.F(11)), 111 => .Some(.F(12))
+        105 => .Some(.F(13)), 107 => .Some(.F(14)), 113 => .Some(.F(15)), 106 => .Some(.F(16)), 64 => .Some(.F(17)), 79 => .Some(.F(18)), 80 => .Some(.F(19)), 90 => .Some(.F(20))
         _ => .None
     }
     if named is .Some(key) { return .Some(vt.KeyEvent { key, mods: m, action }) }
     if bare.is_empty() && text.is_empty() { return .None }
     let first = std.text.scalar_at(if bare.is_empty() { text } else { bare }, 0)
+    // Clear on the number pad and the menu key come as control letters, and would act as those.
+    if first < 32 || first == 127 || first >= 0xf700 && first < 0xf900 { return .None }
     let types = if text.is_empty() { 0 } else { std.text.scalar_at(text, 0) }
-    .Some(vt.KeyEvent { key: .Char(first), mods: m, action, text: text.clone(), shifted_key: if mods.shift && types != 0 && types != first { .Some(types) } else { .None } })
+    .Some(vt.KeyEvent { key: .Char(first), mods: m, action, text: if mods.left_alt { "" } else { text.clone() }, shifted_key: if mods.shift && types != 0 && types != first { .Some(types) } else { .None } })
 }
