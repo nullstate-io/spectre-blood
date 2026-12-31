@@ -67,10 +67,10 @@ Measured on 2026-12-31 on an M5 Max, in the installed app unless it says otherwi
 
 | | |
 |---|---|
-| Program | 857 KB |
+| Program | 0.9 MB |
 | Memory at rest, one tab, 900 by 565 | 28 MB |
 | Processor time in 20 idle seconds | 0.01 s |
-| Printing 62 MB of colored text (in the rehearsal) | 0.6 s, 93 MB of memory afterwards |
+| Printing 62 MB of colored text (in the rehearsal) | 0.7 s, 93 MB of memory afterwards |
 
 ## Not there
 
