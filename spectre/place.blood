@@ -69,6 +69,20 @@ pub fn Tree.split(move t: Tree, id: u64, across: bool, new: u64) -> Tree {
     }
 }
 
+priv fn last_of(ids: [u64]) -> Option<u64> { if ids.is_empty() { .None } else { .Some(ids[ids.len() - 1]) } }
+
+/// The pane that gets the room when `id` goes.
+pub fn Tree.heir(t: Tree, id: u64) -> Option<u64> {
+    match t {
+        .One(_) => .None
+        .Two { a, b, .. } => match (a, b) {
+            (.One(x), _) if x == id => .Some(b.ids()[0])
+            (_, .One(y)) if y == id => last_of(a.ids())
+            _ => if a.heir(id) is .Some(x) { .Some(x) } else { b.heir(id) }
+        }
+    }
+}
+
 /// What's left without `id`; nothing when that was all.
 pub fn Tree.without(move t: Tree, id: u64) -> Option<Tree> {
     match move t {

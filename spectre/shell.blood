@@ -42,7 +42,7 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
             set.push(("ZDOTDIR", dir))
         }
         let cwd = if how.cwd.is_empty() || !(std.sys.Fs.exists(how.cwd) ?? false) { home } else { how.cwd.clone() }
-        let options = pty.SpawnOptions { cwd, env: .Overlay { set, unset: ["TERM_SESSION_ID", "TERMINFO"] }, size: size_of_grid(how.cols, how.rows, how.w, how.h) }
+        let options = pty.SpawnOptions { cwd, env: .Overlay { set, unset: ["TERM_SESSION_ID", "TERMINFO", "MallocMaxMagazines", "MallocSpaceEfficient"] }, size: size_of_grid(how.cols, how.rows, how.w, how.h) }
         let p = pty.Pty.spawn(program, ["-l"], options) catch { std.sys.IoError { .. } => return .None }
         let .Some(fd) = p.wait_handle().as_raw_fd() else {
             let _ = pty.Pty.kill_and_close(move p)

@@ -1,0 +1,160 @@
+/// The parts that only decide things, against whatever a throw of dice comes up with.
+namespace spectre
+
+test "letters of every kind come out of their cells" {
+    let t = vt.Terminal.new(4, 20)
+    t.feed(std.bytes.of_str("aé─日x"))
+    let got = ""
+    for c in 0..7 { got.push("${letter_at(t, 0, c)}|") }
+    std.test.assert_eq_str("letters", got, "a|é|─|日||x||")
+}
+
+priv fn grown(seed: u64) -> (Tree, u64) {
+    let r = std.rand.seeded(seed)
+    let t = Tree.One(1)
+    let n: u64 = 1
+    for _i in 0..r.below(9) {
+        n += 1
+        let ids = t.ids()
+        t = t.split(ids[r.below(ids.len())], r.below(2) == 0, n)
+    }
+    (t, n)
+}
+
+test "panes fill the tab without lying on each other" (seed: u64) {
+    for k in 0..40 {
+        let (t, n) = grown(seed * 40 + k)
+        let whole = Area { x: 0, y: 70, w: 1800, h: 1000 }
+        let panes: Vec<(u64, Area)> = []
+        let seams: Vec<Seam> = []
+        t.lay(whole, mut panes, mut seams)
+        assert panes.len() == n && seams.len() == n - 1
+        let covered: u64 = 0
+        for (_, a) in panes { covered += a.w * a.h }
+        for s in seams { covered += s.at.w * s.at.h }
+        std.test.assert_eq("covered", covered, whole.w * whole.h)
+    }
+}
+
+test "taking panes away one by one leaves the others" (seed: u64) {
+    for k in 0..40 {
+        let (t, n) = grown(seed * 40 + k)
+        for id in 1..n + 1 {
+            let left = t.clone().without(id)
+            if id == n { assert left is .None } else if move left is .Some(rest) {
+                assert rest.ids().len() == n - id && !rest.ids().contains(id)
+                t = rest
+            } else { std.test.fail_msg("nothing left too soon") }
+        }
+    }
+}
+
+test "tabs fit however many and however narrow" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _k in 0..100 {
+        let names: Vec<u64> = []
+        for _i in 0..r.below(30) + 1 { names.push(r.below(400)) }
+        let w = 800 + r.below(3000)
+        let p = arrange(w, 700, 2.0, true, names, .One(1))
+        assert p.tabs.len() == names.len() + 1
+        for i in 1..p.tabs.len() { assert p.tabs[i].x == p.tabs[i - 1].x + p.tabs[i - 1].w }
+        let last = p.tabs[names.len()]
+        assert last.x + last.w <= w
+    }
+}
+
+test "links end where people would end them" {
+    let cases: [(str, u64, str); 6] = [
+        ("see https://a.b/c.", 6, "https://a.b/c")
+        ("(https://a.b/c_(d))", 5, "https://a.b/c_(d)")
+        ("\"http://x.y\", then", 3, "http://x.y")
+        ("no link here", 4, "")
+        ("https://a.b now", 13, "")
+        ("mailto:a@b.c", 2, "")
+    ]
+    for (line, at, want) in cases {
+        let cells: Vec<str> = []
+        for i in 0..line.len() { cells.push(line[i..i + 1].clone()) }
+        let found = if link_in(cells, at) is .Some((a, b)) { line[a..b + 1].clone() } else { "" }
+        std.test.assert_eq_str(line, found, want)
+    }
+}
+
+test "keys become what shells expect" {
+    let t = vt.Terminal.new(4, 20)
+    let cases: [(u16, str, str, mac.Mods, str); 7] = [
+        (36, "\r", "", mac.Mods {}, "\r")
+        (8, "c", "", mac.Mods { ctrl: true }, "\x03")
+        (11, "b", "", mac.Mods { left_alt: true }, "\x1bb")
+        (126, "", "", mac.Mods {}, "\x1b[A")
+        (123, "", "", mac.Mods { left_alt: true }, "\x1b[1;3D")
+        (48, "\t", "", mac.Mods { shift: true }, "\x1b[Z")
+        (51, "\x7f", "", mac.Mods {}, "\x7f")
+    ]
+    for (code, bare, text, mods, want) in cases {
+        let .Some(k) = stroke(code, bare, text, mods, false) else {
+            std.test.fail_msg("no key $code")
+            continue
+        }
+        std.test.assert_eq_str("key $code", t.encode_key(k, .Left).to_str() ?? "?", want)
+    }
+}
+
+test "every menu line that does something is found by its number" {
+    let n: u64 = 0
+    let deeds: u64 = 0
+    for m in menus() { for l in m.lines {
+        n += 1
+        assert act(n) == l.act
+        assert l.name.is_empty() == (l.act is .None)
+        if l.act is .Some(_) { deeds += 1 }
+    } }
+    assert deeds > 30 && act(0) is .None && act(n + 1) is .None
+}
+
+test "no two shortcuts are the same" {
+    let seen: Vec<str> = []
+    for m in menus() { for l in m.lines { if !l.key.is_empty() {
+        let k = "${l.key} ${l.mods}"
+        assert !seen.contains(k)
+        seen.push(k)
+    } } }
+}
+
+test "words are cut to the room there is" {
+    std.test.assert_eq_str("fits", cut("abc", 3), "abc")
+    std.test.assert_eq_str("end", cut("abcdef", 4), "abc…")
+    std.test.assert_eq_str("front", cut_front("~/a/b/c", 5), "…/b/c")
+    std.test.assert_eq_str("wide", cut("日本語", 5), "日本…")
+    for s in ["", "é", "日本語 text", "👩‍🚀👩‍🚀"] { for n in 0..12 { assert std.text.str_width(cut(s, n)) <= n && std.text.str_width(cut_front(s, n)) <= n } }
+}
+
+test "time is told in the unit that suits it" {
+    std.test.assert_eq_str("ms", lasted(16_400_000), "16 ms")
+    std.test.assert_eq_str("s", lasted(1_260_000_000), "1.2 s")
+    std.test.assert_eq_str("min", lasted(65_000_000_000), "1 min 5 s")
+    std.test.assert_eq_str("h", lasted(7_500_000_000_000), "2 h 5 min")
+}
+
+/// A round corner is a shade lighter where it ends, which nobody sees.
+priv fn alike(a: u8, b: u8) -> bool { std.num.max(a, b) - std.num.min(a, b) <= 16 }
+
+test "drawn letters fill their cell to the edge that meets the next one" {
+    let sizes: [(u64, u64); 5] = [(7, 15), (8, 17), (16, 36), (15, 33), (31, 64)]
+    for (w, h) in sizes {
+        let line = art(0x2500, w, h).get()?
+        let down = art(0x2502, w, h).get()?
+        let cross = art(0x253c, w, h).get()?
+        for i in 0..w * h {
+            assert cross[i] == std.num.max(line[i], down[i])
+        }
+        // Each corner's arms leave where a straight line comes in.
+        let corners: [(u32, bool, bool); 8] = [(0x250c, true, true), (0x2510, false, true), (0x2514, true, false), (0x2518, false, false), (0x256d, true, true), (0x256e, false, true), (0x2570, true, false), (0x256f, false, false)]
+        for (c, right, below) in corners {
+            let a = art(c, w, h).get()?
+            for y in 0..h { assert alike(a[y * w + (if right { w - 1 } else { 0 })], line[y * w]) }
+            for x in 0..w { assert alike(a[(if below { h - 1 } else { 0 }) * w + x], down[x]) }
+        }
+        for c in 0x2500u32..0x25a0u32 { if art(c, w, h) is .Some(a) { assert a.len() == w * h } }
+    }
+}

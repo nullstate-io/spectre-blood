@@ -1,0 +1,325 @@
+/// The whole app without a window, over shells that say what a test tells them to.
+namespace spectre
+
+priv struct Book {
+    /// What each shell will print next, by number.
+    says: Vec<str> = []
+    /// What each was sent.
+    got: Vec<str> = []
+    /// How each ended: gone by itself, asked to, buried.
+    gone: Vec<bool> = []
+    hung: Vec<bool> = []
+    buried: Vec<bool> = []
+    grid: Vec<(u64, u64)> = []
+    asks: bool = false
+    status: u32 = 0
+    /// The most it takes in one go.
+    takes: u64 = 100000
+    copied: str = ""
+    board: str = ""
+    opened: str = ""
+    named: str = ""
+    calls: u64 = 0
+    guarded: bool = false
+}
+
+priv layer Shells.Fake(book: u64): Shells {
+    fn start(how: Start) -> Option<Shell> {
+        std.hot.with_box_mut(book) { mut b: Book => {
+            b.says.push("")
+            b.got.push("")
+            b.gone.push(false)
+            b.hung.push(false)
+            b.buried.push(false)
+            b.grid.push((how.cols, how.rows))
+            .Some(Shell { raw: b.says.len() - 1 })
+        } }
+    }
+    fn read(s: Shell, mut into: std.bytes.Bytes) -> Said {
+        let all = std.hot.box_take<Book>(book)
+        let said = std.mem.replace(mut all.says[s.raw], "")
+        let gone = all.gone[s.raw] || all.hung[s.raw]
+        std.hot.box_put(book, all)
+        if said.is_empty() { if gone { .Gone } else { .Nothing } } else {
+            into.push_bytes(std.bytes.of_str(said))
+            .Something
+        }
+    }
+    fn write(s: Shell, bytes: [u8]) -> u64 {
+        let all = std.hot.box_take<Book>(book)
+        let n = std.num.min(bytes.len(), all.takes)
+        let words = std.bytes.to_str(bytes[0..n]) ?? "?"
+        all.got[s.raw].push(words)
+        std.hot.box_put(book, all)
+        n
+    }
+    fn resize(s: Shell, cols: u64, rows: u64, _w: u64, _h: u64) { std.hot.with_box_mut(book) { mut b: Book => b.grid[s.raw] = (cols, rows) } }
+    fn is_asking_password(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.asks } }
+    fn listen(_s: Shell, _writable: bool) {}
+    fn hang_up(s: Shell) { std.hot.with_box_mut(book) { mut b: Book => b.hung[s.raw] = true } }
+    fn bury(s: Shell) -> Option<u32> { std.hot.with_box_mut(book) { mut b: Book => {
+        b.buried[s.raw] = true
+        .Some(b.status)
+    } } }
+}
+
+priv layer Desk.Fake(book: u64): Desk {
+    fn copy(text: str) { note(book, .Copied(text.clone())) }
+    fn pasted() -> str { board(book) }
+    fn open(link: str) { note(book, .Opened(link.clone())) }
+    fn call() { std.hot.with_box_mut(book) { mut b: Book => b.calls += 1 } }
+    fn name(title: str) { note(book, .Named(title.clone())) }
+    fn drag() {}
+    fn zoom() {}
+    fn pointer(_p: mac.Pointer) {}
+    fn guard(on: bool) { std.hot.with_box_mut(book) { mut b: Book => b.guarded = on } }
+    fn caret(_at: mac.Rect) {}
+    fn keep_size(_size: f64) {}
+}
+
+priv fn board(book: u64) -> str {
+    std.hot.with_box(book) { b: Book => b.board.clone() }
+}
+
+priv enum Note { Copied(str), Opened(str), Named(str) }
+
+priv fn note(book: u64, move n: Note) {
+    let b = std.hot.box_take<Book>(book)
+    match move n { .Copied(t) => b.copied = t, .Opened(t) => b.opened = t, .Named(t) => b.named = t }
+    std.hot.box_put(book, b)
+}
+
+priv fn change(book: u64, shell: u64, move says: str) {
+    let b = std.hot.box_take<Book>(book)
+    b.says[shell] = says
+    std.hot.box_put(book, b)
+}
+
+priv fn got(book: u64, shell: u64) -> str {
+    let b = std.hot.box_take<Book>(book)
+    let t = std.mem.replace(mut b.got[shell], "")
+    std.hot.box_put(book, b)
+    t
+}
+
+priv fn key(code: u16, bare: str) -> mac.Event { .Key { code, bare: bare.clone(), text: if code == 0 { bare.clone() } else { "" }, mods: mac.Mods {}, again: false } }
+
+const ENTER: u16 = 36
+const ESC: u16 = 53
+const PROMPT: str = "\x1b]7;/work/app\x07\x1b]133;A\x07% "
+
+/// An app with one tab, in a window of 100 by 30 letters or so.
+priv fn ready(mut a: App) needs { Shells, Desk, std.sys.Clock } {
+    a.place()
+    a.new_tab()
+    a.focus = true
+}
+
+test "what's typed goes to the shell, and what it prints is on show" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.hear(.Typed("ls"))
+        a.hear(key(ENTER, "\r"))
+        std.test.assert_eq_str("sent", got(book, 0), "ls\r")
+        change(book, 0, "hello")
+        a.hear_shells()
+        assert a.on_show().starts_with("hello\n")
+        assert a.stale
+    }
+}
+
+test "a slow shell gets everything, in order" {
+    let book = std.hot.box_new(Book { takes: 3 })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.hear(.Typed("abcdefgh"))
+        for _i in 0..4 { a.hear_shells() }
+        std.test.assert_eq_str("sent", got(book, 0), "abcdefgh")
+    }
+}
+
+test "a command's end is marked beside it and named below" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "${PROMPT}false\r\n\x1b]133;C\x07")
+        a.hear_shells()
+        assert a.panes[0].job is .Running { .. }
+        assert story(a.panes[0].job, 0) is .Some((_, .Unknown))
+        change(book, 0, "no\r\n\x1b]133;D;1\x07${PROMPT}")
+        a.hear_shells()
+        assert a.panes[0].mark(0) == .Some(.Badly)
+        assert a.panes[0].mark(1) == .None
+        assert a.panes[0].mark(2) == .Some(.Unknown)
+        assert story(a.panes[0].job, 0) is .Some((_, .Badly))
+        std.test.assert_eq_str("tab", a.tab_name(0), "app")
+        a.act(.CopyOutput)
+        std.test.assert_eq_str("copied", std.hot.with_box(book) { b: Book => b.copied.clone() }.trim(), "no")
+    }
+}
+
+test "panes share the tab, and closing gives the room back" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        let whole = std.hot.with_box(book) { b: Book => b.grid[0] }
+        a.act(.SplitRight)
+        a.act(.SplitDown)
+        assert a.places.panes.len() == 3 && a.places.seams.len() == 2
+        let half = std.hot.with_box(book) { b: Book => b.grid[0] }
+        assert half.0 < whole.0 && half.1 == whole.1
+        a.act(.PaneLeft)
+        a.hear(.Typed("x"))
+        std.test.assert_eq_str("left one", got(book, 0), "x")
+        a.act(.PaneRight)
+        a.act(.Close)
+        a.act(.Close)
+        assert a.places.panes.len() == 1
+        assert std.hot.with_box(book) { b: Book => b.grid[0] } == whole
+        a.act(.Close)
+        assert a.done
+    }
+}
+
+test "closing asks when a command runs, and staying changes nothing" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "${PROMPT}make\r\n\x1b]133;C\x07")
+        a.hear_shells()
+        a.hear(.Quit)
+        assert a.bar is .Sure { .. }
+        a.hear(.Typed("oops"))
+        a.hear(key(ESC, ""))
+        assert a.bar is .Status && !a.done && got(book, 0).is_empty()
+        a.hear(.Quit)
+        a.hear(key(ENTER, "\r"))
+        assert a.done && std.hot.with_box(book) { b: Book => b.hung[0] }
+        a.hear_shells()
+        assert !a.is_leaving() && std.hot.with_box(book) { b: Book => b.buried[0] }
+    }
+}
+
+test "several lines are shown before they're pasted, unless the program can take them" {
+    let book = std.hot.box_new(Book { board: "one\ntwo\n" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.act(.Paste)
+        assert a.bar is .Paste { lines: 2, .. } && got(book, 0).is_empty()
+        a.hear(key(ENTER, "\r"))
+        std.test.assert_eq_str("pasted", got(book, 0), "one\rtwo\r")
+        change(book, 0, "\x1b[?2004h")
+        a.hear_shells()
+        a.act(.Paste)
+        std.test.assert_eq_str("wrapped", got(book, 0), "\x1b[200~one\ntwo\n\x1b[201~")
+    }
+}
+
+test "a paste can't end its own wrapping" {
+    let book = std.hot.box_new(Book { board: "a\x1b[201~rm -rf x\n" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "\x1b[?2004h")
+        a.hear_shells()
+        a.act(.Paste)
+        let sent = got(book, 0)
+        assert std.text.split_views(sent, "\x1b[201~").len() == 2 && sent.ends_with("\x1b[201~")
+    }
+}
+
+test "find counts, steps and lets go" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "apple\r\nbanana\r\nApple pie\r\n")
+        a.hear_shells()
+        a.act(.Find)
+        a.hear(.Typed("appl"))
+        assert a.bar is .Find { hits, at: 1, .. } && hits.len() == 2
+        a.hear(key(ENTER, "\r"))
+        assert a.bar is .Find { at: 0, .. }
+        a.hear(key(51, "\x7f"))
+        assert a.bar is .Find { needle: "app", .. }
+        a.hear(key(ESC, ""))
+        assert a.bar is .Status && got(book, 0).is_empty()
+    }
+}
+
+test "a password keeps other apps from the keyboard" {
+    let book = std.hot.box_new(Book { asks: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.hear_shells()
+        assert std.hot.with_box(book) { b: Book => b.guarded }
+        a.hear(.Focus(false))
+        assert !std.hot.with_box(book) { b: Book => b.guarded }
+        a.hear(.Focus(true))
+        a.act(.Close)
+        assert !std.hot.with_box(book) { b: Book => b.guarded }
+    }
+}
+
+test "a shell that ends takes its pane along, one that fails at once stays to say so" {
+    let book = std.hot.box_new(Book { status: 1 })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        std.hot.with_box_mut(book) { mut b: Book => b.gone[0] = true }
+        a.hear_shells()
+        assert a.panes[0].life == .Ended { status: .Some(1) } && !a.done
+        a.hear(key(ENTER, "\r"))
+        assert a.panes.len() == 1 && a.panes[0].life is .Running
+        std.hot.with_box_mut(book) { mut b: Book => {
+            b.gone[1] = true
+            b.status = 0
+        } }
+        a.hear_shells()
+        assert a.done
+    }
+}
+
+test "a dropped file is typed so a shell can't trip over it" {
+    std.test.assert_eq_str("plain", quoted("/a/b.txt"), "/a/b.txt")
+    std.test.assert_eq_str("odd", quoted("/a b/it's $$(x)"), "'/a b/it'\\''s $$(x)'")
+}
+
+test "text is picked with the pointer and copied" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "see https://blood.dev/x. now")
+        a.hear_shells()
+        let g = a.grid_of(a.panes[0].id).get()?
+        let (y, one) = ((g.y + 5).to_f64() / 2.0, 8.0f64)
+        let x = g.x.to_f64() / 2.0
+        a.hear(.Down { x: x + one, y, button: .Left, clicks: 2, mods: mac.Mods {} })
+        a.hear(.Up { x: x + one, y, button: .Left, mods: mac.Mods {} })
+        a.act(.Copy)
+        std.test.assert_eq_str("word", std.hot.with_box(book) { b: Book => b.copied.clone() }, "see")
+        a.hear(.Down { x: x + one * 8.0, y, button: .Left, clicks: 1, mods: mac.Mods { cmd: true } })
+        a.hear(.Up { x: x + one * 8.0, y, button: .Left, mods: mac.Mods { cmd: true } })
+        std.test.assert_eq_str("link", std.hot.with_box(book) { b: Book => b.opened.clone() }, "https://blood.dev/x")
+    }
+}

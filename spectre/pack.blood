@@ -1,0 +1,129 @@
+/// Makes `build/Spectre.app` out of the program, its papers and an icon it draws. Signing is left to
+/// Apple's own tool.
+namespace spectre.pack
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let ok = try { pack()? }
+    if ok is .Err(e) {
+        std.sys.Stdio.eprintln("Couldn't pack it: $e")
+        return 1
+    }
+    0
+}
+
+const APP: str = "build/Spectre.app/Contents"
+
+priv fn pack() needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$APP/MacOS")?
+    std.sys.Fs.make_dir_all("$APP/Resources")?
+    std.sys.Fs.write("$APP/Info.plist", std.bytes.of_str(papers()))?
+    std.sys.Fs.write("$APP/Resources/Spectre.icns", icon())?
+    let _n = std.sys.Fs.copy_file_with("build/spectre", "$APP/MacOS/spectre", .{})?
+}
+
+pub fn papers() -> str {
+    let facts: [(str, str); 9] = [
+        ("CFBundleName", "Spectre"), ("CFBundleDisplayName", "Spectre"), ("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleExecutable", "spectre")
+        ("CFBundlePackageType", "APPL"), ("CFBundleIconFile", "Spectre"), ("CFBundleShortVersionString", spectre.VERSION), ("CFBundleVersion", spectre.VERSION), ("LSMinimumSystemVersion", "15.0")
+    ]
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
+    for (k, v) in facts { out.push("<key>$k</key><string>$v</string>\n") }
+    out.push("<key>NSHighResolutionCapable</key><true/>\n<key>NSSupportsAutomaticTermination</key><false/>\n")
+    // What programs run in here ask for is asked in our name, so the question says why.
+    for (k, v) in [("Desktop", "the Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads")] { out.push("<key>NS${k}FolderUsageDescription</key><string>A command you ran in Spectre wants to look in $v.</string>\n") }
+    // The allocator keeps one pool instead of one for each core, and little to spare.
+    out.push("<key>LSEnvironment</key><dict><key>MallocMaxMagazines</key><string>1</string><key>MallocSpaceEfficient</key><string>1</string></dict>\n</dict></plist>\n")
+    out
+}
+
+/// The picture in every size the system asks for, in one file.
+pub fn icon() -> Vec<u8> {
+    let body: Vec<u8> = []
+    // The two smallest slots don't take this kind of picture; the system makes them from the next one up.
+    let sizes: [(str, u64); 8] = [("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024)]
+    for (name, size) in sizes {
+        let p = png(picture(size), size)
+        body.push_bytes(std.bytes.of_str(name))
+        body.push_bytes(four((p.len() + 8).to_u32()))
+        body.push_bytes(p)
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str("icns"))
+    out.push_bytes(four((body.len() + 8).to_u32()))
+    out.push_bytes(body)
+    out
+}
+
+priv fn four(n: u32) -> Vec<u8> { [(n >> 24).to_u8(), (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()] }
+
+/// A cursor that got up and left: a block with eyes and feet, and what it leaves behind.
+priv fn color_at(x: f64, y: f64) -> Option<u32> {
+    let (dx, dy) = ((x - 512.0) / 412.0, (y - 512.0) / 412.0)
+    let round = (dx * dx) * (dx * dx) * (dx * dx) + (dy * dy) * (dy * dy) * (dy * dy)
+    if round > 1.0 { return .None }
+    if is_ghost(x - 432.0, y - 287.0) { return .Some(spectre.ACID) }
+    // It was here a moment ago.
+    if y >= 287.0 && y < 737.0 && (x >= 376.0 && x < 412.0 || x >= 334.0 && x < 356.0 || x >= 304.0 && x < 314.0) { return .Some(spectre.MAGENTA) }
+    .Some(if round > 0.955 { spectre.RULE } else { spectre.INK })
+}
+
+/// Five columns of 60 wide and 450 high, with two gaps at the bottom.
+priv fn is_body(x: f64, y: f64) -> bool {
+    if x < 0.0 || y < 0.0 || x >= 300.0 || y >= 450.0 { return false }
+    y < 390.0 || (x / 60.0).to_u64() % 2 == 0
+}
+
+priv fn is_ghost(x: f64, y: f64) -> bool {
+    let eye = y >= 105.0 && y < 210.0 && (x >= 90.0 && x < 150.0 || x >= 210.0 && x < 270.0)
+    is_body(x, y) && !eye
+}
+
+/// Red, green, blue and how much there is of them, for each pixel.
+priv fn picture(size: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(size * size * 4)
+    let step = 1024.0 / size.to_f64()
+    for y in 0..size { for x in 0..size {
+        let (r, g, b, n): (u32, u32, u32, u32) = (0, 0, 0, 0)
+        for i in 0..16 {
+            let c = color_at((x.to_f64() + ((i % 4).to_f64() + 0.5) / 4.0) * step, (y.to_f64() + ((i / 4).to_f64() + 0.5) / 4.0) * step)
+            if c is .Some(v) {
+                r += v >> 16 & 255
+                g += v >> 8 & 255
+                b += v & 255
+                n += 1
+            }
+        }
+        let k = std.num.max(n, 1)
+        out.push((r / k).to_u8())
+        out.push((g / k).to_u8())
+        out.push((b / k).to_u8())
+        out.push((n * 255 / 16).to_u8())
+    } }
+    out
+}
+
+priv fn png(px: [u8], size: u64) -> Vec<u8> {
+    let raw = Vec.with_capacity<u8>(px.len() + size)
+    for y in 0..size {
+        raw.push(0)
+        raw.push_bytes(px[y * size * 4..(y + 1) * size * 4])
+    }
+    let out: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let head = four(size.to_u32())
+    head.push_bytes(four(size.to_u32()))
+    head.push_bytes([8, 6, 0, 0, 0])
+    piece(mut out, "IHDR", head)
+    // Which colors these are, so they aren't guessed.
+    piece(mut out, "sRGB", [0])
+    piece(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 9))
+    piece(mut out, "IEND", [])
+    out
+}
+
+priv fn piece(mut out: Vec<u8>, name: str, body: [u8]) {
+    out.push_bytes(four(body.len().to_u32()))
+    let named: Vec<u8> = std.bytes.of_str(name)
+    named.push_bytes(body)
+    out.push_bytes(named)
+    out.push_bytes(four(std.hash.crc32(named)))
+}

@@ -230,6 +230,7 @@ pub fn App.end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
             a.panes.clear()
             a.tabs.clear()
             a.done = true
+            a.guard()
         }
     }
 }
@@ -247,13 +248,16 @@ pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } 
     let .Some(t) = a.tabs.find_index({ t => t.tree.ids().contains(id) }) else { return }
     let tree = a.tabs[t].tree.clone()
     if tree.without(id) is .Some(rest) {
-        let focus = if a.tabs[t].focus == id { rest.ids()[0] } else { a.tabs[t].focus }
+        let focus = if a.tabs[t].focus == id { a.tabs[t].tree.heir(id) ?? rest.ids()[0] } else { a.tabs[t].focus }
         a.tabs[t] = Tab { tree: rest, focus }
     } else {
         let _ = try a.tabs.remove(t)
         if a.at > t || a.at == a.tabs.len() && a.at > 0 { a.at -= 1 }
     }
-    if a.tabs.is_empty() { a.done = true } else { a.go(a.at) }
+    if a.tabs.is_empty() {
+        a.done = true
+        a.guard()
+    } else { a.go(a.at) }
 }
 
 // Shells
@@ -302,7 +306,7 @@ pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
         if a.panes[i].life is .Running { Shells.listen(a.panes[i].shell, a.panes[i].outbox.len() > 0) }
     }
     for id in over { a.drop_pane(id) }
-    if !a.done { a.guard() }
+    a.guard()
     a.see_off(now)
 }
 
