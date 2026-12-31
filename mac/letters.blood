@@ -1,0 +1,102 @@
+/// Letters as small pictures. The system picks another font for what ours doesn't have, so emoji and
+/// every script come out of the same few lines.
+namespace mac
+
+/// A font with every letter in a box of the same size, in pixels.
+pub struct Type {
+    pub cell_w: u64
+    pub cell_h: u64
+    /// From the top of the box to the line the letters stand on.
+    pub base: u64
+    /// Regular, bold, italic, bold italic: ready to be put on text.
+    priv looks: Vec<u64>
+    priv colors: u64
+}
+
+/// `cells` boxes wide, with `Type.room` more on both sides for what leans out of them.
+pub struct Letter {
+    pub wide: u64
+    /// It has colors of its own. If not, only the alpha says anything.
+    pub own_colors: bool
+    pub pixels: Vec<u32>
+}
+
+/// `faces` are PostScript names in the order of `looks`. `lead` is the height of a line in letter heights.
+/// None when one isn't installed.
+pub fn Type.open(faces: [str], size: f64, lead: f64) -> Option<Type> needs { Core } {
+    let fonts: Vec<u64> = []
+    defer release_all(fonts)
+    for face in faces {
+        let name = given(face)
+        let f = Core.font(name, size, 0)
+        Core.release(name)
+        fonts.push(f)
+        let real = Core.font_name(f)
+        let same = said(real) == face
+        Core.release(real)
+        if !same { return .None }
+    }
+    let looks: Vec<u64> = []
+    let (font_key, ink_key) = (given("NSFont"), given("CTForegroundColorFromContext"))
+    let one = Core.number(0, 4, [1])
+    for f in fonts {
+        looks.push(Core.dict(0, [font_key, ink_key], [f, one], 2, Core.keep_keys().raw(), Core.keep_values().raw()))
+    }
+    for o in [font_key, ink_key, one] { Core.release(o) }
+    let srgb = given("kCGColorSpaceSRGB")
+    let colors = Core.colors(srgb)
+    Core.release(srgb)
+    let line = new_line("M", looks[0])
+    let cell_w = Core.line_width(line, 0, 0, 0).round().max(1.0).to_u64()
+    Core.release(line)
+    let (up, down) = (Core.ascent(fonts[0]), Core.descent(fonts[0]))
+    let cell_h = ((up + down) * lead).round().max(1.0)
+    let base = ((cell_h - up - down) / 2.0 + up).round().max(0.0).to_u64()
+    .Some(Type { cell_w, cell_h: cell_h.to_u64(), base, looks, colors })
+}
+
+priv fn release_all(them: Vec<u64>) needs { Core } { for o in them { Core.release(o) } }
+
+pub fn Type.close(t: Type) needs { Core } {
+    release_all(t.looks)
+    Core.release(t.colors)
+}
+
+pub fn Type.room(t: Type) -> u64 { t.cell_w / 2 }
+
+/// `look` counts bold as 1 and italic as 2.
+pub fn Type.letter(t: Type, text: str, look: u64, cells: u64) -> Letter needs { Core } {
+    let wide = t.cell_w * cells + t.room() * 2
+    let pixels = Vec.filled<u32>(wide * t.cell_h, 0)
+    let c = Core.canvas(mut pixels, wide, t.cell_h, 8, wide * 4, t.colors, 8194)
+    let line = new_line(text, t.looks[look])
+    Core.ink(c, 1.0, 1.0, 1.0, 1.0)
+    let has = Core.line_width(line, 0, 0, 0)
+    let fits = (t.cell_w * cells).to_f64()
+    // A letter from another font can be wider than its boxes. It's made smaller, not cut.
+    let k = if has > fits + 1.0 { fits / has } else { 1.0 }
+    Core.grow(c, k, k)
+    let left = t.room().to_f64() + if k == 1.0 && has < fits - 1.0 && cells > 1 { (fits - has) / 2.0 } else { 0.0 }
+    Core.pen_at(c, left / k, (t.cell_h - t.base).to_f64() / k)
+    Core.draw_line(line, c)
+    Core.release(line)
+    Core.release(c)
+    let own_colors = false
+    for p in pixels {
+        let a = p >> 24
+        if p != a * 0x01010101 {
+            own_colors = true
+            break
+        }
+    }
+    Letter { wide, own_colors, pixels }
+}
+
+priv fn new_line(text: str, look: u64) -> u64 needs { Core } {
+    let s = given(text)
+    let a = Core.attributed(0, s, look)
+    let line = Core.line(a)
+    Core.release(a)
+    Core.release(s)
+    line
+}

@@ -1,0 +1,245 @@
+/// One shell and what it has said.
+namespace spectre
+
+@derive(Copy, Eq, Show)
+pub enum Life { Running, Ended { status: Option<u32> } }
+
+/// The command that's running or ran last, as the shell itself tells it.
+@derive(Copy, Eq, Show)
+pub enum Job {
+    Idle
+    /// `since` is on the clock that never jumps, `wall` the time of day in seconds.
+    Running { since: u64, wall: i64 }
+    Done { status: i32, took: u64 }
+}
+
+pub struct Pane {
+    pub id: u64
+    pub term: vt.Terminal
+    pub shell: Shell
+    pub life: Life = .Running
+    pub job: Job = .Idle
+    pub born: u64
+    /// What a program calls itself while it runs.
+    pub title: str = ""
+    /// Counts changes to the colors, which `term` doesn't mark on its rows.
+    pub paint: u64 = 0
+    /// Being typed with an input method.
+    pub composing: str = ""
+    /// What the shell hasn't taken yet.
+    pub outbox: std.bytes.Bytes
+    /// Something ended here while nobody looked, and whether it went well.
+    pub news: Option<bool> = .None
+    /// The program asked to finish its picture before it's shown, at this time.
+    pub held: Option<u64> = .None
+    pub scrolled: f64 = 0.0
+    /// What was on show when it was last drawn.
+    pub snap: vt.Snapshot
+}
+
+/// What the app has to know about.
+@derive(Copy, Eq, Show)
+pub enum News { Bell, Finished { status: i32, took: u64 } }
+
+/// Bytes of memory a pane's past may take before the oldest lines go.
+const PAST: u64 = 48 * 1024 * 1024
+
+pub fn Pane.new(id: u64, shell: Shell, g: Grid, now: u64) -> Pane {
+    let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(g.rows, g.cols), scrollback: .Bytes(PAST) })
+    term.set_palette(relay())
+    Pane { id, term, shell, born: now, outbox: std.bytes.Bytes.new(), snap: vt.Snapshot.empty() }
+}
+
+/// Reads what the shell printed. Answers to its questions go in the outbox.
+pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
+    let news: Vec<News> = []
+    p.term.feed(bytes)
+    let events: Vec<vt.Event> = []
+    p.term.drain_events(mut events)
+    for e in events {
+        match e {
+            .Bell => news.push(.Bell)
+            .Title(t) => p.title = t.clone()
+            .Reply(b) => p.outbox.push_bytes(b.view_of())
+            .PaletteChanged { .. } => p.paint += 1
+            .PromptMark(m) => match m {
+                .PromptStart => p.title = ""
+                .CommandStart => ()
+                .CommandExecuted => p.job = .Running { since: now, wall }
+                .CommandEnd { exit_code } => if p.job is .Running { since, .. } {
+                    let (status, took) = (exit_code ?? 0, now - since)
+                    p.job = .Done { status, took }
+                    news.push(.Finished { status, took })
+                }
+            }
+            .IconTitle(_) | .Cwd(_) | .OscExt(_) | .TmuxControl(_) => ()
+        }
+    }
+    p.held = if p.term.modes().sync_output { .Some(p.held ?? now) } else { .None }
+    news
+}
+
+/// The folder the shell is in; empty when it never said.
+pub fn Pane.folder(p: Pane) -> str {
+    let c = p.term.cwd()
+    if !c.starts_with("file://") { return c }
+    // Other shells send a link: a host, then the folder with its odd letters written as numbers.
+    let .Some(at) = std.text.find_byte_from(c, 7, { b => b == '/' }) else { return "" }
+    let bytes = std.enc.percent_decode_bytes(std.bytes.of_str(c[at..])) ?? []
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+/// The first row on show, counted from the oldest there is.
+pub fn Pane.top(p: Pane) -> u64 { p.term.total_rows() - p.term.rows() - p.term.viewport_offset() }
+
+/// Scrolls so that this row is on show, a third from the top unless it already was somewhere.
+pub fn Pane.reveal(mut p: Pane, row: u64) {
+    let (top, rows) = (p.top(), p.term.rows())
+    if row >= top && row < top + rows { return }
+    let last = p.term.total_rows() - rows
+    let want = std.num.min(std.num.max(row, rows / 3) - rows / 3, last)
+    p.term.scroll(.Delta((last - want).to_i64() - p.term.viewport_offset().to_i64()))
+}
+
+/// To the command before or after what's on show.
+pub fn Pane.step(mut p: Pane, back: bool) {
+    let top = p.top()
+    let row = if back { p.term.prev_prompt_row(top) } else { p.term.next_prompt_row(top) }
+    let last = p.term.total_rows() - p.term.rows()
+    if row is .Some(r) { p.term.scroll(.Delta((last - std.num.min(r, last)).to_i64() - p.term.viewport_offset().to_i64())) } else if !back { p.term.scroll(.Bottom) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Went { Well, Badly, Unknown }
+
+/// The command whose prompt is on this row, and how it went.
+pub fn Pane.mark(p: Pane, row: u64) -> Option<Went> {
+    let .Some(i) = p.prompt_at(row) else { return .None }
+    .Some(match p.term.prompt_marks().exit_code_at(i) { .Some(0) => .Well, .Some(_) => .Badly, .None => .Unknown })
+}
+
+priv fn Pane.prompt_at(p: Pane, row: u64) -> Option<u64> {
+    // They're in order, so halve until it's found.
+    let lo: u64 = 0
+    let hi = p.term.prompt_marks_len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let .Some(m) = p.term.prompt_mark_at(mid) else { return .None }
+        if m.abs_row < row { lo = mid + 1 } else { hi = mid }
+    }
+    while p.term.prompt_mark_at(lo) is .Some(m) {
+        if m.abs_row != row { return .None }
+        if m.phase is .Prompt { return .Some(lo) }
+        lo += 1
+    }
+    .None
+}
+
+/// What the command with its prompt on this row printed.
+pub fn Pane.output(p: Pane, row: u64) -> Option<vt.Selection> {
+    let .Some(at) = p.prompt_at(row) else { return .None }
+    let from: Option<u64> = .None
+    let to = p.term.total_rows()
+    let i = at + 1
+    while p.term.prompt_mark_at(i) is .Some(m) {
+        if m.phase is .Prompt {
+            to = m.abs_row
+            break
+        }
+        if m.phase is .Output { .. } && from is .None { from = .Some(m.abs_row) }
+        i += 1
+    }
+    let .Some(first) = from else { return .None }
+    if to <= first { return .None }
+    .Some(vt.Selection { anchor: vt.AbsPoint.new(first, 0), focus: vt.AbsPoint.new(to - 1, p.term.cols() - 1), kind: .Char })
+}
+
+/// The last command that's over and printed something.
+pub fn Pane.last_output(p: Pane) -> Option<vt.Selection> {
+    let before = p.term.total_rows()
+    while p.term.prev_prompt_row(before) is .Some(row) {
+        if p.mark(row) is .Some(.Well) | .Some(.Badly) { if p.output(row) is .Some(s) { return .Some(s) } }
+        before = row
+    }
+    .None
+}
+
+/// A line as it was before it was cut to fit: the letters of every row it takes, and the row on show it
+/// starts on.
+priv fn Pane.whole_line(p: Pane, row: u64) -> (Vec<str>, u64) {
+    let (first, last) = (row, row)
+    while first > 0 && p.term.row_wrapped(first - 1) { first -= 1 }
+    while last + 1 < p.term.rows() && p.term.row_wrapped(last) { last += 1 }
+    let out: Vec<str> = []
+    for r in first..last + 1 { for c in 0..p.term.cols() { out.push(letter_at(p.term, r, c)) } }
+    (out, first)
+}
+
+/// A piece of a line, from one cell up to and including another. Rows are counted from the oldest.
+@derive(Copy, Eq, Show)
+pub struct Piece { pub from: vt.AbsPoint, pub to: vt.AbsPoint }
+
+priv fn Pane.piece(p: Pane, first: u64, from: u64, to: u64) -> Piece {
+    let (top, cols) = (p.top() + first, p.term.cols())
+    Piece { from: vt.AbsPoint.new(top + from / cols, from % cols), to: vt.AbsPoint.new(top + to / cols, to % cols) }
+}
+
+/// The word at a cell on show.
+pub fn Pane.word(p: Pane, row: u64, col: u64) -> Piece {
+    let (cells, first) = p.whole_line(row)
+    let at = (row - first) * p.term.cols() + col
+    let (from, to) = word_in(cells, at)
+    p.piece(first, from, to)
+}
+
+pub fn Pane.line(p: Pane, row: u64) -> Piece {
+    let (cells, first) = p.whole_line(row)
+    p.piece(first, 0, cells.len() - 1)
+}
+
+/// The link at a cell on show, and where it goes.
+pub fn Pane.link(p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
+    if p.term.hyperlink_at(row, col) is .Some(h) {
+        let (from, to) = (col, col)
+        while from > 0 && p.term.hyperlink_at(row, from - 1) == .Some(h.clone()) { from -= 1 }
+        while to + 1 < p.term.cols() && p.term.hyperlink_at(row, to + 1) == .Some(h.clone()) { to += 1 }
+        return .Some((p.piece(row, from, to), h.uri.clone()))
+    }
+    let (cells, first) = p.whole_line(row)
+    let .Some((from, to)) = link_in(cells, (row - first) * p.term.cols() + col) else { return .None }
+    let uri = ""
+    for i in from..to + 1 { uri.push(cells[i]) }
+    .Some((p.piece(first, from, to), uri))
+}
+
+/// Finds text in everything the pane holds. Capitals only matter when there are some in `needle`.
+pub fn Pane.find(mut p: Pane, needle: str) -> Vec<vt.SearchMatch> {
+    if needle.is_empty() { return [] }
+    if needle.lower() != needle { return p.term.find_all(needle) }
+    // The newest rows can only be read while they're on show.
+    let was = p.term.viewport_offset()
+    p.term.scroll(.Bottom)
+    let out: Vec<vt.SearchMatch> = []
+    let past = p.term.scrollback_len()
+    let wide = std.num.max(std.text.str_width(needle), 1)
+    for abs in 0..past + p.term.rows() {
+        let text = if abs < past { p.term.scrollback_row_text(abs) } else { p.term.row_text(abs - past) }
+        let from: u64 = 0
+        while (try std.text.find_fold_from(text, needle, from)) is .Ok(i) {
+            let col = std.text.str_width_range(text, 0, i)
+            out.push(vt.SearchMatch { abs_row: abs, start_col: col, end_col: col + wide })
+            from = i + needle.len()
+            if from >= text.len() { break }
+        }
+    }
+    p.term.scroll(.Delta(was.to_i64()))
+    out
+}
+
+/// The letter that starts in this cell of what's on show, or nothing.
+pub fn letter_at(t: vt.Terminal, row: u64, col: u64) -> str {
+    let many = t.grapheme_at(row, col)
+    if !many.is_empty() { return many }
+    let c = t.cell(row, col).codepoint()
+    if c == 0 { "" } else { std.text.from_scalar(c) }
+}

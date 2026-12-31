@@ -1,0 +1,5 @@
+/// Spectre, a terminal, and the small Mac package it stands on.
+Workspace {
+    members: ["mac", "spectre"]
+    toolchain: "0.0.28"
+}

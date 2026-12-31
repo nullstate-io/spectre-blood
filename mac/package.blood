@@ -1,0 +1,12 @@
+/// A window, a keyboard, letters and a clipboard on a Mac, called straight from Blood.
+Package {
+    name: "mac"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "objc_*", "sel_registerName", "class_addMethod", "class_addProtocol", "mac_*"
+            "CF*", "kCFTypeDictionary*", "CG*", "CT*", "IOSurface*", "memcpy", "EnableSecureEventInput", "DisableSecureEventInput"
+        ]
+        macos: Link { frameworks: ["AppKit", "Carbon", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "IOSurface"] }
+    }
+}

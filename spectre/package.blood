@@ -1,0 +1,13 @@
+/// Spectre, a terminal.
+Package {
+    name: "spectre"
+    version: "2.0.0"
+    entry: "spectre.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    ffi: Ffi { symbols: ["spectre_draw", "spectre_read"] }
+    deps: [
+        Dep { name: "mac", allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,50 @@
+/// Relay's colors, and the sizes everything is measured in.
+namespace spectre
+
+pub const INK: u32 = 0xff08090b
+pub const PAPER: u32 = 0xfff1f3ef
+/// The strip, the status line and what's raised off the ground.
+pub const PLATE: u32 = 0xff101216
+pub const RULE: u32 = 0xff24282c
+pub const MUTED: u32 = 0xff9fa6b2
+pub const FAINT: u32 = 0xff6c737c
+pub const ACID: u32 = 0xffcaff00
+pub const MAGENTA: u32 = 0xffff168b
+pub const ROSE: u32 = 0xffff677c
+pub const PICKED: u32 = 0xff30265b
+/// Under what was found, and under the one that's being looked at.
+pub const HIT: u32 = 0xff3b4a00
+pub const HIT_HERE: u32 = ACID
+
+/// In points.
+pub const STRIP: f64 = 32.0
+pub const STATUS: f64 = 26.0
+pub const RAIL: f64 = 20.0
+pub const EDGE: f64 = 12.0
+pub const PAD: f64 = 8.0
+/// Room for the three round buttons.
+pub const LIGHTS: f64 = 78.0
+
+pub const FACES: [str; 4] = ["BerkeleyMono-Regular", "BerkeleyMono-Bold", "BerkeleyMono-Oblique", "BerkeleyMono-BoldOblique"]
+/// For a Mac without Berkeley Mono. Every Mac has these.
+pub const SPARE: [str; 4] = ["Menlo-Regular", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"]
+pub const BOLD: u64 = 1
+pub const USUAL: f64 = 13.0
+pub const LABEL: f64 = 11.0
+
+const ANSI: [u32; 16] = [
+    0x1c2027, 0xff677c, 0xb7df65, 0xffd478, 0xa58bff, 0xff75bb, 0x73d8e8, 0xd7dcd4
+    0x7c838f, 0xff8b9a, 0xcaff00, 0xffe6a7, 0xc2b2ff, 0xffa4d2, 0xa1edf1, 0xf1f3ef
+]
+
+pub fn relay() -> vt.Palette {
+    let p = vt.Palette.default_dark()
+    for i in 0..16 { p.base_ansi[i] = rgb(ANSI[i]) }
+    p.base_fg = rgb(PAPER)
+    p.base_bg = rgb(INK)
+    p.base_cursor = rgb(ACID)
+    p
+}
+
+pub fn rgb(c: u32) -> vt.Rgb { vt.Rgb.new((c >> 16 & 255).to_u8(), (c >> 8 & 255).to_u8(), (c & 255).to_u8()) }
+pub fn ink_of(c: vt.Rgb) -> u32 { 0xff000000 | c.r.to_u32() << 16 | c.g.to_u32() << 8 | c.b.to_u32() }

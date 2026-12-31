@@ -1,0 +1,74 @@
+/// What keys mean: a command of ours, always with ⌘, or something for the shell.
+namespace spectre
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    NewTab, SplitRight, SplitDown, Close
+    Copy, Paste, CopyOutput, Clear
+    Find, FindNext, FindBack
+    LastPrompt, NextPrompt, Top, Bottom
+    Bigger, Smaller, Usual
+    NextTab, BackTab, PaneLeft, PaneRight, PaneUp, PaneDown
+    Tab(u64)
+}
+
+/// A line of a menu. One without an act separates the others.
+pub struct Line { pub name: str = "", pub key: str = "", pub mods: mac.Mods = mac.Mods { cmd: true }, pub act: Option<Act> = .None }
+pub struct List { pub title: str, pub lines: Vec<Line> }
+
+pub fn menus() -> Vec<List> {
+    let s = mac.Mods { cmd: true, shift: true }
+    let a = mac.Mods { cmd: true, left_alt: true }
+    let k = mac.Mods { ctrl: true }
+    let window: Vec<Line> = [
+        Line { name: "Next Tab", key: "\t", mods: k, act: .Some(.NextTab) }, Line { name: "Previous Tab", key: "\t", mods: mac.Mods { ctrl: true, shift: true }, act: .Some(.BackTab) }, Line {}
+        Line { name: "Pane on the Left", key: "\u{f702}", mods: a, act: .Some(.PaneLeft) }, Line { name: "Pane on the Right", key: "\u{f703}", mods: a, act: .Some(.PaneRight) }
+        Line { name: "Pane Above", key: "\u{f700}", mods: a, act: .Some(.PaneUp) }, Line { name: "Pane Below", key: "\u{f701}", mods: a, act: .Some(.PaneDown) }, Line {}
+    ]
+    for n in 1..10 { window.push(Line { name: if n == 9 { "Last Tab" } else { "Tab $n" }, key: "$n", act: .Some(.Tab(n)) }) }
+    [
+        List { title: "Shell", lines: [Line { name: "New Tab", key: "t", act: .Some(.NewTab) }, Line { name: "Split Right", key: "d", act: .Some(.SplitRight) }, Line { name: "Split Down", key: "d", mods: s, act: .Some(.SplitDown) }, Line {}, Line { name: "Close", key: "w", act: .Some(.Close) }] }
+        List { title: "Edit", lines: [
+            Line { name: "Copy", key: "c", act: .Some(.Copy) }, Line { name: "Copy Last Output", key: "c", mods: s, act: .Some(.CopyOutput) }, Line { name: "Paste", key: "v", act: .Some(.Paste) }, Line {}
+            Line { name: "Find", key: "f", act: .Some(.Find) }, Line { name: "Find Next", key: "g", act: .Some(.FindNext) }, Line { name: "Find Previous", key: "g", mods: s, act: .Some(.FindBack) }, Line {}, Line { name: "Clear", key: "k", act: .Some(.Clear) }
+        ] }
+        List { title: "View", lines: [
+            Line { name: "Previous Command", key: "\u{f700}", act: .Some(.LastPrompt) }, Line { name: "Next Command", key: "\u{f701}", act: .Some(.NextPrompt) }
+            Line { name: "Oldest Line", key: "\u{f729}", act: .Some(.Top) }, Line { name: "Newest Line", key: "\u{f72b}", act: .Some(.Bottom) }, Line {}
+            Line { name: "Bigger", key: "=", act: .Some(.Bigger) }, Line { name: "Smaller", key: "-", act: .Some(.Smaller) }, Line { name: "Usual Size", key: "0", act: .Some(.Usual) }
+        ] }
+        List { title: "Window", lines: window }
+    ]
+}
+
+/// The number a menu line is known by: its place among all of them, from 1.
+pub fn act(id: u64) -> Option<Act> {
+    let n: u64 = 0
+    for m in menus() {
+        for l in m.lines {
+            n += 1
+            if n == id { return l.act }
+        }
+    }
+    .None
+}
+
+/// Tells the shell which key it was. `text` is what the key types here, empty for one that types nothing.
+pub fn stroke(code: u16, bare: str, text: str, mods: mac.Mods, again: bool) -> Option<vt.KeyEvent> {
+    let alt = mods.left_alt || (mods.right_alt && text.is_empty())
+    let m = vt.KeyMods { shift: mods.shift, alt, ctrl: mods.ctrl, alt_side: if mods.left_alt { .Left } else { .Either } }
+    let action: vt.KeyAction = if again { .Repeat } else { .Press }
+    let named: Option<vt.Key> = match code {
+        36 => .Some(.Enter), 76 => .Some(.Keypad(.Enter)), 48 => .Some(.Tab), 51 => .Some(.Backspace), 53 => .Some(.Escape)
+        114 => .Some(.Insert), 117 => .Some(.Delete), 115 => .Some(.Home), 119 => .Some(.End), 116 => .Some(.PageUp), 121 => .Some(.PageDown)
+        123 => .Some(.Left), 124 => .Some(.Right), 125 => .Some(.Down), 126 => .Some(.Up)
+        122 => .Some(.F(1)), 120 => .Some(.F(2)), 99 => .Some(.F(3)), 118 => .Some(.F(4)), 96 => .Some(.F(5)), 97 => .Some(.F(6))
+        98 => .Some(.F(7)), 100 => .Some(.F(8)), 101 => .Some(.F(9)), 109 => .Some(.F(10)), 103 => .Some(.F(11)), 111 => .Some(.F(12))
+        _ => .None
+    }
+    if named is .Some(key) { return .Some(vt.KeyEvent { key, mods: m, action }) }
+    if bare.is_empty() && text.is_empty() { return .None }
+    let first = std.text.scalar_at(if bare.is_empty() { text } else { bare }, 0)
+    let types = if text.is_empty() { 0 } else { std.text.scalar_at(text, 0) }
+    .Some(vt.KeyEvent { key: .Char(first), mods: m, action, text: text.clone(), shifted_key: if mods.shift && types != 0 && types != first { .Some(types) } else { .None } })
+}

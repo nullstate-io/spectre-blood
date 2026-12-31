@@ -1,0 +1,130 @@
+/// The system's calls. Objects are plain numbers, held by `Window`, `Type` and nobody else.
+namespace mac
+
+@derive(Copy, Eq) @repr(C)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Apple's `NSRange`.
+@derive(Copy, Eq) @repr(C)
+pub struct Span { pub from: u64, pub len: u64 }
+
+const UTF8: u32 = 0x08000100
+/// `NSNotFound`.
+const NOWHERE: u64 = 0x7fffffffffffffff
+
+/// Objective-C. Sending a message is one C function with as many shapes as there are messages; each shape
+/// in use has a name here.
+pub extern service Objc {
+    fn class(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn protocol(name: std.ffi.CStr) -> u64 = "objc_getProtocol"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn subclass(of: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair"
+    fn method(class: u64, sel: u64, does: u64, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn adopt(class: u64, protocol: u64) -> bool = "class_addProtocol"
+    fn register(class: u64) = "objc_registerClassPair"
+    fn attach(me: u64, key: u64, value: u64, how: u64) = "objc_setAssociatedObject"
+    fn attached(me: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(pool: u64) = "objc_autoreleasePoolPop"
+    fn later(o: u64) -> u64 = "objc_autorelease"
+
+    fn get(me: u64, sel: u64) -> u64 = "objc_msgSend"
+    fn get1(me: u64, sel: u64, a: u64) -> u64 = "objc_msgSend"
+    fn get2(me: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn get3(me: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn get4(me: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn small(me: u64, sel: u64) -> u16 = "objc_msgSend"
+    fn is(me: u64, sel: u64) -> bool = "objc_msgSend"
+    fn is1(me: u64, sel: u64, a: u64) -> bool = "objc_msgSend"
+    fn num(me: u64, sel: u64) -> f64 = "objc_msgSend"
+    fn num1(me: u64, sel: u64, a: u64) -> f64 = "objc_msgSend"
+    fn num_for(me: u64, sel: u64, v: f64, a: u64) = "objc_msgSend"
+    fn point(me: u64, sel: u64) -> Point = "objc_msgSend"
+    fn rect(me: u64, sel: u64) -> Rect = "objc_msgSend"
+    fn with_num(me: u64, sel: u64, v: f64) -> u64 = "objc_msgSend"
+    fn with_flag(me: u64, sel: u64, v: bool) = "objc_msgSend"
+    fn with_point(me: u64, sel: u64, move v: Point) -> u64 = "objc_msgSend"
+    fn with_rect(me: u64, sel: u64, move v: Rect) -> u64 = "objc_msgSend"
+    fn moved(me: u64, sel: u64, move v: Point, from: u64) -> Point = "objc_msgSend"
+    fn on_screen(me: u64, sel: u64, move v: Rect) -> Rect = "objc_msgSend"
+    fn color(me: u64, sel: u64, r: f64, g: f64, b: f64, a: f64) -> u64 = "objc_msgSend"
+    fn window(me: u64, sel: u64, move at: Rect, style: u64, backing: u64, later: bool) -> u64 = "objc_msgSend"
+    fn next_event(me: u64, sel: u64, mask: u64, until: u64, mode: u64, take: bool) -> u64 = "objc_msgSend"
+    fn mouse_event(me: u64, sel: u64, kind: u64, move at: Point, flags: u64, time: f64, window: u64, context: u64, number: i64, clicks: i64, pressure: f32) -> u64 = "objc_msgSend"
+    fn new_event(me: u64, sel: u64, kind: u64, move at: Point, flags: u64, time: f64, window: u64, context: u64, sub: i16, a: i64, b: i64) -> u64 = "objc_msgSend"
+}
+
+/// The C ones: text, letters, shared pictures and the run loop.
+pub extern service Core {
+    fn release(o: u64) = "CFRelease"
+    fn text(a: u64, bytes: [u8], encoding: u32, bom: bool) -> u64 = "CFStringCreateWithBytes"
+    fn length(s: u64) -> i64 = "CFStringGetLength"
+    fn bytes(s: u64, from: i64, len: i64, encoding: u32, lost: u8, bom: bool, mut into: [u8], @ptr mut used: [i64]) -> i64 = "CFStringGetBytes"
+    fn number(a: u64, kind: i64, @ptr v: [i64]) -> u64 = "CFNumberCreate"
+    /// Two tables of the system's that tell a dictionary to keep what's put in it.
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn keep_keys() -> std.ffi.Ptr<()>
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn keep_values() -> std.ffi.Ptr<()>
+    fn dict(a: u64, @ptr keys: [u64], @ptr values: [u64], n: i64, key_rules: u64, value_rules: u64) -> u64 = "CFDictionaryCreate"
+
+    fn this_loop() -> u64 = "CFRunLoopGetCurrent"
+    fn add_source(loop_: u64, source: u64, mode: u64) = "CFRunLoopAddSource"
+    fn file(a: u64, fd: i32, close: bool, then: u64, context: u64) -> u64 = "CFFileDescriptorCreate"
+    fn file_source(a: u64, file: u64, order: i64) -> u64 = "CFFileDescriptorCreateRunLoopSource"
+    fn hear(file: u64, what: u64) = "CFFileDescriptorEnableCallBacks"
+    fn deafen(file: u64) = "CFFileDescriptorInvalidate"
+
+    fn font(name: u64, size: f64, matrix: u64) -> u64 = "CTFontCreateWithName"
+    fn font_name(font: u64) -> u64 = "CTFontCopyPostScriptName"
+    fn ascent(font: u64) -> f64 = "CTFontGetAscent"
+    fn descent(font: u64) -> f64 = "CTFontGetDescent"
+    fn attributed(a: u64, text: u64, how: u64) -> u64 = "CFAttributedStringCreate"
+    fn line(text: u64) -> u64 = "CTLineCreateWithAttributedString"
+    fn line_width(line: u64, ascent: u64, descent: u64, leading: u64) -> f64 = "CTLineGetTypographicBounds"
+    fn draw_line(line: u64, c: u64) = "CTLineDraw"
+
+    fn colors(name: u64) -> u64 = "CGColorSpaceCreateWithName"
+    fn color_notes(colors: u64) -> u64 = "CGColorSpaceCopyPropertyList"
+    fn canvas(@ptr mut pixels: [u32], w: u64, h: u64, bits: u64, row: u64, colors: u64, order: u32) -> u64 = "CGBitmapContextCreate"
+    fn ink(c: u64, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn grow(c: u64, x: f64, y: f64) = "CGContextScaleCTM"
+    fn pen_at(c: u64, x: f64, y: f64) = "CGContextSetTextPosition"
+    fn fine(c: u64, on: bool) = "CGContextSetShouldSubpixelPositionFonts"
+
+    fn surface(how: u64) -> u64 = "IOSurfaceCreate"
+    fn surface_note(s: u64, key: u64, value: u64) = "IOSurfaceSetValue"
+    fn lock(s: u64, how: u32, seed: u64) -> i32 = "IOSurfaceLock"
+    fn unlock(s: u64, how: u32, seed: u64) -> i32 = "IOSurfaceUnlock"
+    fn start(s: u64) -> u64 = "IOSurfaceGetBaseAddress"
+    fn stride(s: u64) -> u64 = "IOSurfaceGetBytesPerRow"
+    fn busy(s: u64) -> bool = "IOSurfaceIsInUse"
+    fn copy(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy"
+
+    fn key_event(source: u64, code: u16, down: bool) -> u64 = "CGEventCreateKeyboardEvent"
+    fn key_flags(e: u64, flags: u64) = "CGEventSetFlags"
+
+    fn guard_keys() -> i32 = "EnableSecureEventInput"
+    fn unguard_keys() -> i32 = "DisableSecureEventInput"
+}
+
+/// The two functions of the app that a callback may call.
+pub extern service Hooks {
+    @indirect fn draw(f: u64, told: u64)
+    @indirect fn read(f: u64, told: u64) -> u64
+}
+
+/// Text the system can read. The caller releases it.
+pub fn given(s: str) -> u64 needs { Core } { Core.text(0, std.bytes.of_str(s), UTF8, false) }
+
+/// What a system string says.
+priv fn said(s: u64) -> str needs { Core } {
+    if s == 0 { return "" }
+    let n = Core.length(s)
+    let into = Vec.filled<u8>(n.to_u64() * 4, 0)
+    let used: [i64; 1] = [0]
+    let _ = Core.bytes(s, 0, n, UTF8, '?', false, mut into, mut used)
+    into.truncate(used[0].to_u64())
+    std.text.from_utf8_slice(into) ?? ""
+}

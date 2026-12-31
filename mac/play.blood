@@ -1,0 +1,41 @@
+/// Keys and clicks as if a person made them, for rehearsals. They only reach this process, so nobody's
+/// work is disturbed, and they take the same way in as real ones.
+namespace mac
+
+pub fn Window.play_key(w: Window, code: u16, text: str, mods: Mods) needs { Objc, Core } {
+    let pool = Objc.pool()
+    let c = Core.key_event(0, code, true)
+    // The kind of event it already is, told apart from a letter by its flags.
+    Core.key_flags(c, flags_of(mods) | (if mods.left_alt { 0x20 } else { 0 }))
+    if text.is_empty() {
+        let e = Objc.get1(Objc.class(c"NSEvent"), Objc.sel(c"eventWithCGEvent:"), c)
+        let _ = Objc.get2(w.app, Objc.sel(c"postEvent:atStart:"), e, 0)
+    } else {
+        let s = given(text)
+        let _ = Objc.get2(w.view, Objc.sel(c"insertText:replacementRange:"), s, NOWHERE)
+        Core.release(s)
+    }
+    Core.release(c)
+    Objc.drain(pool)
+}
+
+@derive(Copy, Eq)
+pub enum Play { Down, Drag, Up, Move }
+
+pub fn Window.play_pointer(w: Window, what: Play, x: f64, y: f64, clicks: i64, mods: Mods) needs { Objc } {
+    let pool = Objc.pool()
+    let h = Objc.rect(w.view, Objc.sel(c"bounds")).h
+    let kind: u64 = match what { .Down => 1, .Up => 2, .Move => 5, .Drag => 6 }
+    let e = Objc.mouse_event(Objc.class(c"NSEvent"), Objc.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kind, Point { x, y: h - y }, flags_of(mods), 0.0, Objc.get(w.window, Objc.sel(c"windowNumber")), 0, 0, clicks, 1.0)
+    // Straight to the view: a window that isn't in front would first ask to come there.
+    let name = match what { .Down => c"mouseDown:", .Up => c"mouseUp:", .Move => c"mouseMoved:", .Drag => c"mouseDragged:" }
+    let _ = Objc.get1(w.view, Objc.sel(name), e)
+    Objc.drain(pool)
+}
+
+priv fn flags_of(m: Mods) -> u64 { (if m.shift { SHIFT } else { 0 }) | (if m.ctrl { CTRL } else { 0 }) | (if m.left_alt || m.right_alt { ALT } else { 0 }) | (if m.cmd { CMD } else { 0 }) }
+
+pub fn Window.resize(w: Window, wide: f64, high: f64) needs { Objc } { let _ = Objc.with_point(w.window, Objc.sel(c"setContentSize:"), Point { x: wide, y: high }) }
+
+/// How the window server knows it, for taking its picture.
+pub fn Window.number(w: Window) -> u64 needs { Objc } { Objc.get(w.window, Objc.sel(c"windowNumber")) }

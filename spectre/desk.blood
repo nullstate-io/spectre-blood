@@ -1,0 +1,33 @@
+/// What the app asks of the Mac besides the window's picture.
+namespace spectre
+
+pub service Desk {
+    fn copy(text: str)
+    fn pasted() -> str
+    fn open(link: str)
+    /// Hops in the Dock, unless this is the app in front.
+    fn call()
+    fn name(title: str)
+    fn drag()
+    fn zoom()
+    fn pointer(p: mac.Pointer)
+    /// Keeps other apps from reading the keyboard.
+    fn guard(on: bool)
+    /// Where an input method belongs, in points.
+    fn caret(at: mac.Rect)
+    fn keep_size(size: f64)
+}
+
+pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
+    fn copy(text: str) { mac.copy(text) }
+    fn pasted() -> str { mac.pasted() }
+    fn open(link: str) { let _ = mac.open(link) }
+    fn call() { w.call_attention() }
+    fn name(title: str) { w.name(title) }
+    fn drag() { w.drag() }
+    fn zoom() { w.zoom() }
+    fn pointer(p: mac.Pointer) { w.pointer(p) }
+    fn guard(on: bool) { mac.guard_keys(on) }
+    fn caret(at: mac.Rect) { w.caret(at) }
+    fn keep_size(size: f64) { mac.keep("size", size) }
+}

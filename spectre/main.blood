@@ -1,0 +1,124 @@
+/// Spectre, a terminal: one window, one place that sleeps, and a turn for each thing that happens.
+namespace spectre
+
+pub const VERSION: str = "2.0.0"
+
+/// All there is. It's kept where the system's callbacks can reach it too.
+pub struct Whole { app: App, press: Press, pub window: mac.Window, drawn: u64 = 0, size: f64, quiet: bool }
+
+pub extern service Drawn {
+    @c_symbol("spectre_draw") fn draw() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("spectre_read") fn read() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, Drawn } {
+        let .Some(whole) = begin(false) else {
+            std.sys.Stdio.eprintln("Spectre: this Mac has neither Berkeley Mono nor Menlo.")
+            return 1
+        }
+        while go_on(whole) {}
+    }
+    0
+}
+
+/// Opens the window with a shell in it. `quiet` keeps it behind everything and draws even so.
+pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, Drawn, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let size = mac.kept("size")
+    if size < 8.0 { size = USUAL }
+    let window = mac.Window.open("Spectre", 900.0, 565.0, menu_bar(), mac.Hooked { draw: Drawn.draw(), read: Drawn.read() }, quiet)
+    let (_, _, scale) = window.size()
+    let .Some(press) = Press.open(size, scale) else { return .None }
+    let app = App.new(std.sys.Env.var("HOME") ?? "/", size)
+    app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    let whole = std.hot.box_new(Whole { app, press, window, size, quiet })
+    window.tell(whole)
+    turn(whole, .None)
+    window.show(!quiet)
+    .Some(whole)
+}
+
+/// Sleeps until something happens and does it. False when there's nothing left to do.
+pub fn go_on(whole: u64) -> bool needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (ms, done, window) = std.hot.with_box(whole) { w: Whole => (w.app.wait(std.sys.Clock.now(), w.drawn), w.app.done && !w.app.is_leaving(), w.window) }
+    if done { return false }
+    turn(whole, .Some(window.next(ms)))
+    true
+}
+
+priv fn menu_bar() -> Vec<mac.Menu> {
+    let id: u64 = 0
+    let bar: Vec<mac.Menu> = [mac.Menu { title: "Spectre", items: [
+        mac.Item { title: "About Spectre", system: .Some(c"orderFrontStandardAboutPanel:") }, mac.Item { title: "" }
+        mac.Item { title: "Hide Spectre", key: "h", system: .Some(c"hide:") }
+        mac.Item { title: "Hide Others", key: "h", mods: mac.Mods { cmd: true, left_alt: true }, system: .Some(c"hideOtherApplications:") }, mac.Item { title: "" }
+        mac.Item { title: "Quit Spectre", key: "q", system: .Some(c"terminate:") }
+    ] }]
+    for m in menus() {
+        let items: Vec<mac.Item> = []
+        for l in m.lines {
+            id += 1
+            items.push(mac.Item { title: l.name.clone(), key: l.key.clone(), mods: l.mods, id })
+        }
+        if m.title == "Window" {
+            items.push(mac.Item { title: "" })
+            items.push(mac.Item { title: "Minimize", key: "m", system: .Some(c"performMiniaturize:") })
+            items.push(mac.Item { title: "Full Screen", key: "f", mods: mac.Mods { cmd: true, ctrl: true }, system: .Some(c"toggleFullScreen:") })
+        }
+        bar.push(mac.Menu { title: m.title.clone(), items })
+    }
+    bar
+}
+
+/// One thing happened: hear it, hear the shells, and draw when it's time. Nothing when the app is in the
+/// middle of a turn already, as it is when the system calls back during one.
+pub fn turn(whole: u64, move e: Option<mac.Event>) needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(all) = std.hot.try_box_take<Whole>(whole) else { return }
+    let w = all.window
+    provide { Shells.Real(w), Desk.Real(w) } {
+        all.fit()
+        if all.app.tabs.is_empty() && !all.app.done { all.app.new_tab() }
+        if e is .Some(_) { if move e is .Some(what) { all.app.hear(what) } }
+        all.fit()
+        all.app.hear_shells()
+        let now = std.sys.Clock.now()
+        if all.app.stale && !all.app.done && now >= all.app.due(all.drawn) {
+            // What can't be seen isn't drawn; coming back into view is an event of its own.
+            if !w.is_seen() && !all.quiet && all.drawn != 0 { all.app.stale = false } else if all.press.draw(mut all.app, w) { all.drawn = now }
+        }
+    }
+    std.hot.box_put(whole, all)
+}
+
+/// Asks the window how big it is, and the letters how big they are.
+priv fn Whole.fit(mut w: Whole) needs { mac.Objc, mac.Core, Shells } {
+    let (wide, high, scale) = w.window.size()
+    if scale != w.app.frame.scale || w.app.size != w.size {
+        if Press.open(w.app.size, scale) is .Some(p) {
+            w.press.close()
+            w.press = p
+        }
+        w.size = w.app.size
+    }
+    let f = Frame {
+        w: px(wide, scale), h: px(high, scale), scale, lights: !w.window.is_full_screen()
+        cell_w: w.press.letters.kind.cell_w, cell_h: w.press.letters.kind.cell_h, label: w.press.labels.kind.cell_w
+    }
+    if f != w.app.frame {
+        w.app.frame = f
+        w.app.place()
+    }
+}
+
+/// While an edge is being dragged.
+@c_fn("spectre_draw")
+pub fn on_draw(whole: u64) {
+    provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } { turn(whole, .None) }
+}
+
+/// What VoiceOver reads: the lines on show.
+@c_fn("spectre_read")
+pub fn on_read(whole: u64) -> u64 {
+    let words = std.hot.try_with_box(whole) { w: Whole => w.app.on_show() } ?? ""
+    provide { mac.Core } { mac.given(words) }
+}

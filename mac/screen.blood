@@ -1,0 +1,109 @@
+/// The picture in the window. It's kept in memory the window server reads by itself, so showing it copies
+/// nothing. There are two pictures, and three when the server is slow: one is shown, another is drawn in.
+namespace mac
+
+pub struct Screen {
+    /// In pixels.
+    pub w: u64 = 0
+    pub h: u64 = 0
+    priv pages: Vec<Page> = []
+    priv at: u64 = 0
+}
+
+/// `prints` says what each part of the picture looked like when it was last drawn in this one.
+priv struct Page { surface: u64, prints: Vec<u64> }
+
+pub fn Screen.new() -> Screen { Screen {} }
+
+/// Makes the picture this big. What was in it is gone when the size is new.
+pub fn Screen.fit(mut s: Screen, w: u64, h: u64) needs { Core } {
+    if s.w == w && s.h == h { return }
+    s.close()
+    s.w = w
+    s.h = h
+}
+
+pub fn Screen.close(mut s: Screen) needs { Core } {
+    for p in s.pages { Core.release(p.surface) }
+    s.pages.clear()
+    s.at = 0
+}
+
+/// Forgets what's drawn, so everything is drawn again.
+pub fn Screen.forget(mut s: Screen) { for p in mut s.pages { p.prints.clear() } }
+
+/// Turns to a picture that isn't being shown. False when there's none, and no memory for one.
+pub fn Screen.turn(mut s: Screen) -> bool needs { Core } {
+    let n = s.pages.len()
+    for i in 1..n {
+        let next = (s.at + i) % n
+        if !Core.busy(s.pages[next].surface) {
+            s.at = next
+            return s.lock()
+        }
+    }
+    if n < 3 {
+        let surface = new_surface(s.w, s.h)
+        if surface == 0 { return false }
+        s.pages.push(Page { surface, prints: [] })
+        s.at = n
+    } else {
+        s.at = (s.at + 1) % n
+    }
+    s.lock()
+}
+
+priv fn Screen.lock(s: Screen) -> bool needs { Core } { Core.lock(s.pages[s.at].surface, 0, 0) == 0 }
+
+/// Whether part `slot` has to be drawn, because it doesn't look like `print` yet.
+pub fn Screen.differs(mut s: Screen, slot: u64, print: u64) -> bool {
+    let at = s.at
+    while s.pages[at].prints.len() <= slot { s.pages[at].prints.push(0) }
+    if s.pages[at].prints[slot] == print { return false }
+    s.pages[at].prints[slot] = print
+    true
+}
+
+/// Puts rows of `wide` pixels in, the first at `x`, `y`. They're `0xAARRGGBB`. What falls outside is lost.
+pub fn Screen.put(s: Screen, x: u64, y: u64, wide: u64, pixels: [u32]) needs { Core } {
+    if wide == 0 || x >= s.w { return }
+    let surface = s.pages[s.at].surface
+    let (to, stride) = (Core.start(surface), Core.stride(surface))
+    let n = std.num.min(wide, s.w - x)
+    for row in 0..pixels.len() / wide {
+        if y + row >= s.h { break }
+        let _ = Core.copy(to + (y + row) * stride + x * 4, pixels[row * wide..row * wide + n], n * 4)
+    }
+}
+
+/// Shows what was drawn since `turn`.
+pub fn Window.present(w: Window, s: Screen, scale: f64) needs { Objc, Core } {
+    let surface = s.pages[s.at].surface
+    let _ = Core.unlock(surface, 0, 0)
+    let t = Objc.class(c"CATransaction")
+    let _ = Objc.get(t, Objc.sel(c"begin"))
+    Objc.with_flag(t, Objc.sel(c"setDisableActions:"), true)
+    let _ = Objc.with_num(w.layer, Objc.sel(c"setContentsScale:"), scale)
+    let _ = Objc.get1(w.layer, Objc.sel(c"setContents:"), surface)
+    let _ = Objc.get(t, Objc.sel(c"commit"))
+}
+
+priv fn new_surface(w: u64, h: u64) -> u64 needs { Core } {
+    let keys: Vec<u64> = [given("IOSurfaceWidth"), given("IOSurfaceHeight"), given("IOSurfaceBytesPerElement"), given("IOSurfacePixelFormat")]
+    let values: Vec<u64> = []
+    for v in [w.to_i64(), h.to_i64(), 4, 0x42475241] { values.push(Core.number(0, 4, [v])) }
+    let how = Core.dict(0, keys, values, 4, 0, 0)
+    let s = Core.surface(how)
+    Core.release(how)
+    for o in keys { Core.release(o) }
+    for o in values { Core.release(o) }
+    if s != 0 {
+        let name = given("kCGColorSpaceSRGB")
+        let colors = Core.colors(name)
+        let notes = Core.color_notes(colors)
+        let key = given("IOSurfaceColorSpace")
+        Core.surface_note(s, key, notes)
+        for o in [name, colors, notes, key] { Core.release(o) }
+    }
+    s
+}

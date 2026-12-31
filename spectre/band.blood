@@ -1,0 +1,118 @@
+/// A strip of pixels that's painted in and then put on the screen, and the letters it's painted with.
+namespace spectre
+
+pub struct Band { pub w: u64 = 0, pub h: u64 = 0, pub px: Vec<u32> = [] }
+
+pub fn Band.wipe(mut b: Band, w: u64, h: u64, ink: u32) {
+    if b.px.len() > w * h { b.px.truncate(w * h) }
+    for i in 0..b.px.len() { b.px[i] = ink }
+    while b.px.len() < w * h { b.px.push(ink) }
+    b.w = w
+    b.h = h
+}
+
+pub fn Band.fill(mut b: Band, x: u64, y: u64, w: u64, h: u64, ink: u32) {
+    let to = std.num.min(x + w, b.w)
+    for row in y..std.num.min(y + h, b.h) {
+        let start = row * b.w
+        for i in start + std.num.min(x, to)..start + to { b.px[i] = ink }
+    }
+}
+
+/// The outline of a box, `t` thick and inside of it.
+pub fn Band.edge(mut b: Band, x: u64, y: u64, w: u64, h: u64, t: u64, ink: u32) {
+    b.fill(x, y, w, t, ink)
+    b.fill(x, y + h - t, w, t, ink)
+    b.fill(x, y, t, h, ink)
+    b.fill(x + w - t, y, t, h, ink)
+}
+
+/// `part` of `a` from 0 to 256, the rest `b`.
+pub fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let rest = 256 - part
+    let rb = ((a & 0xff00ff) * part + (b & 0xff00ff) * rest) >> 8 & 0xff00ff
+    let g = ((a >> 8 & 0xff) * part + (b >> 8 & 0xff) * rest) & 0xff00
+    0xff000000 | rb | g
+}
+
+/// Puts a letter down with its middle over the `cells` wide place at `x`. It may lean out of it.
+pub fn Band.stamp(mut b: Band, l: Pic, x: u64, y: u64, wide: u64, ink: u32) {
+    let lean = (l.wide - std.num.min(wide, l.wide)) / 2
+    let h = l.cover.len() / l.wide
+    for row in 0..h {
+        if y + row >= b.h { break }
+        let line = (y + row) * b.w
+        for col in 0..l.wide {
+            if x + col < lean { continue }
+            let at = x + col - lean
+            if at >= b.w { break }
+            let v = l.cover[row * l.wide + col].to_u32()
+            if v == 0 { continue }
+            let c = if l.colors.is_empty() { ink } else { l.colors[row * l.wide + col] }
+            b.px[line + at] = mix(c, b.px[line + at], v + (v >> 7))
+        }
+    }
+}
+
+/// A letter's picture: how much of each pixel it covers, and its colors when it has its own.
+pub struct Pic { pub wide: u64, pub cover: Vec<u8>, pub colors: Vec<u32> = [] }
+
+/// Every letter used so far, in one size.
+pub struct Letters {
+    pub kind: mac.Type
+    priv pics: Vec<Pic> = []
+    /// Where the plain ones are, plus one: 96 for each look.
+    priv plain: Vec<u32>
+    priv others: Map<str, u32>
+}
+
+/// Past this many the least that can go wrong is to start over.
+const ROOM: u64 = 6000
+
+pub fn Letters.new(move kind: mac.Type) -> Letters { Letters { kind, plain: Vec.filled<u32>(384, 0), others: Map.new() } }
+
+/// Which picture shows this. `look` counts bold as 1 and italic as 2.
+pub fn Letters.find(mut l: Letters, text: str, look: u64, cells: u64) -> u64 needs { mac.Core } {
+    let c = text.byte(0)
+    if text.len() == 1 && c >= 32 && c < 128 {
+        let slot = look * 96 + c.to_u64() - 32
+        if l.plain[slot] != 0 { return l.plain[slot].to_u64() - 1 }
+        let at = l.make(text, look, cells)
+        l.plain[slot] = at.to_u32() + 1
+        return at
+    }
+    let key = "$look$cells$text"
+    if l.others.get_view(key) is .Some(at) { return at.to_u64() }
+    if l.pics.len() > ROOM {
+        l.pics.clear()
+        l.others = Map.new()
+        for i in 0..l.plain.len() { l.plain[i] = 0 }
+    }
+    let at = l.make(text, look, cells)
+    l.others.insert(key, at.to_u32())
+    at
+}
+
+pub fn Letters.pic(l: Letters, at: u64) -> view Pic from { l } { l.pics[at] }
+
+priv fn Letters.make(mut l: Letters, text: str, look: u64, cells: u64) -> u64 needs { mac.Core } {
+    let drawn = art(std.text.scalar_at(text, 0), l.kind.cell_w * cells, l.kind.cell_h)
+    if drawn is .Some(cover) && std.text.char_count(text) == 1 {
+        l.pics.push(Pic { wide: l.kind.cell_w * cells, cover })
+    } else {
+        let p = l.kind.letter(text, look, cells)
+        let cover = Vec.with_capacity<u8>(p.pixels.len())
+        for v in p.pixels { cover.push((v >> 24).to_u8()) }
+        let colors: Vec<u32> = []
+        // These come multiplied by how much they cover; undone here, since `mix` does it again.
+        if p.own_colors { for v in p.pixels { colors.push(whole(v)) } }
+        l.pics.push(Pic { wide: p.wide, cover, colors })
+    }
+    l.pics.len() - 1
+}
+
+priv fn whole(v: u32) -> u32 {
+    let a = v >> 24
+    if a == 0 || a == 255 { return v }
+    0xff000000 | std.num.min((v >> 16 & 255) * 255 / a, 255) << 16 | std.num.min((v >> 8 & 255) * 255 / a, 255) << 8 | std.num.min((v & 255) * 255 / a, 255)
+}

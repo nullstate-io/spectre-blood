@@ -1,0 +1,285 @@
+/// One window that somebody else draws in, and everything that happens to it.
+///
+/// ```blood
+/// let w = mac.Window.open("Name", 900.0, 560.0, menus, hooks, false)
+/// w.show(true)
+/// loop {
+///     match w.next(.None) { ... }
+/// }
+/// ```
+///
+/// Everything here belongs on the main thread. `next` is the only place that sleeps.
+namespace mac
+
+@derive(Copy, Eq, Show)
+pub struct Mods { pub shift: bool = false, pub ctrl: bool = false, pub left_alt: bool = false, pub right_alt: bool = false, pub cmd: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Right, Middle }
+
+pub enum Event {
+    /// A key that isn't a shortcut. `bare` is what it says without modifiers, `text` what it types.
+    Key { code: u16, bare: str, text: str, mods: Mods, again: bool }
+    /// Finished by an input method, or picked from the emoji panel.
+    Typed(str)
+    /// What an input method shows before it's finished. Empty when it's over.
+    Composing(str)
+    Menu(u64)
+    /// Points from the top left corner; `clicks` counts a double click as 2.
+    Down { x: f64, y: f64, button: Button, clicks: u64, mods: Mods }
+    Dragged { x: f64, y: f64, button: Button, mods: Mods }
+    Up { x: f64, y: f64, button: Button, mods: Mods }
+    Moved { x: f64, y: f64, mods: Mods }
+    /// `lines` is up the page. `fine` when it's points from a trackpad.
+    Scrolled { x: f64, y: f64, lines: f64, fine: bool, mods: Mods }
+    Dropped(Vec<str>)
+    Resized
+    Focus(bool)
+    /// Something can be read or written, or the time asked for has come.
+    Woken
+    Close
+    Quit
+}
+
+@derive(Copy)
+pub struct Window {
+    priv app: u64
+    priv window: u64
+    priv view: u64
+    priv layer: u64
+    priv inbox: u64
+    priv mode: u64
+}
+
+/// What the system calls back into. It only keeps notes; `next` reads them.
+priv struct Inbox {
+    events: Vec<Event> = []
+    /// A key is with the input method, and this is what became of it.
+    typed: Option<str> = .None
+    keying: bool = false
+    composing: bool = false
+    /// Where an input method puts its list.
+    caret: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Redraws while the system holds on to the pointer, as it does while a window is being resized.
+    live: u64
+    /// What VoiceOver reads.
+    read: u64
+    /// What both are told.
+    told: u64 = 0
+}
+
+/// A command: what the menu bar calls it, its key with the modifiers it needs besides ⌘, and a number.
+pub struct Item { pub title: str, pub key: str = "", pub mods: Mods = Mods { cmd: true }, pub id: u64 = 0, pub system: Option<std.ffi.CStr> = .None }
+pub struct Menu { pub title: str, pub items: Vec<Item> }
+
+/// What the app does when the system can't wait for `next`: draw, and say (with `given`) what's on show.
+pub struct Hooked { pub draw: std.ffi.CFn<fn(u64) -> ()>, pub read: std.ffi.CFn<fn(u64) -> u64> }
+
+const SHIFT: u64 = 1 << 17
+const CTRL: u64 = 1 << 18
+const ALT: u64 = 1 << 19
+const CMD: u64 = 1 << 20
+
+/// A `quiet` one never comes to the front and has no icon in the Dock: for rehearsals.
+pub fn Window.open(title: str, w: f64, h: f64, menus: [Menu], hooks: Hooked, quiet: bool) -> Window needs { Objc, Core, Back } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let app = Objc.get(Objc.class(c"NSApplication"), Objc.sel(c"sharedApplication"))
+    let _ = Objc.get1(app, Objc.sel(c"setActivationPolicy:"), if quiet { 2 } else { 0 })
+    let inbox = std.hot.box_new(Inbox { live: hooks.draw.raw(), read: hooks.read.raw() })
+    let at = Rect { x: 0.0, y: 0.0, w, h }
+    let view = Objc.with_rect(Objc.get(view_class(), Objc.sel(c"alloc")), Objc.sel(c"initWithFrame:"), at)
+    Objc.attach(view, Objc.sel(c"spectreInbox"), inbox, 0)
+    // Titled, closable, miniaturizable, resizable, and the content reaches under the title bar.
+    let window = Objc.window(Objc.get(Objc.class(c"NSWindow"), Objc.sel(c"alloc")), Objc.sel(c"initWithContentRect:styleMask:backing:defer:"), at, 15 | (1 << 15), 2, false)
+    Objc.with_flag(window, Objc.sel(c"setReleasedWhenClosed:"), false)
+    Objc.with_flag(window, Objc.sel(c"setTitlebarAppearsTransparent:"), true)
+    let _ = Objc.get1(window, Objc.sel(c"setTitleVisibility:"), 1)
+    Objc.with_flag(window, Objc.sel(c"setMovable:"), false)
+    Objc.with_flag(window, Objc.sel(c"setAcceptsMouseMovedEvents:"), true)
+    let _ = Objc.get1(window, Objc.sel(c"setTabbingMode:"), 2)
+    let _ = Objc.get1(window, Objc.sel(c"setColorSpace:"), Objc.get(Objc.class(c"NSColorSpace"), Objc.sel(c"sRGBColorSpace")))
+    let _ = Objc.get1(window, Objc.sel(c"setBackgroundColor:"), Objc.color(Objc.class(c"NSColor"), Objc.sel(c"colorWithSRGBRed:green:blue:alpha:"), 8.0 / 255.0, 9.0 / 255.0, 11.0 / 255.0, 1.0))
+    let dark = given("NSAppearanceNameDarkAqua")
+    let _ = Objc.get1(app, Objc.sel(c"setAppearance:"), Objc.get1(Objc.class(c"NSAppearance"), Objc.sel(c"appearanceNamed:"), dark))
+    Core.release(dark)
+    let _ = Objc.with_point(window, Objc.sel(c"setContentMinSize:"), Point { x: 420.0, y: 240.0 })
+    let layer = Objc.get(Objc.get(Objc.class(c"CALayer"), Objc.sel(c"alloc")), Objc.sel(c"init"))
+    let corner = given("topLeft")
+    let _ = Objc.get1(layer, Objc.sel(c"setContentsGravity:"), corner)
+    Core.release(corner)
+    Objc.with_flag(layer, Objc.sel(c"setOpaque:"), true)
+    let _ = Objc.get1(view, Objc.sel(c"setLayer:"), layer)
+    Objc.with_flag(view, Objc.sel(c"setWantsLayer:"), true)
+    let _ = Objc.get1(window, Objc.sel(c"setContentView:"), view)
+    let _ = Objc.get1(window, Objc.sel(c"setDelegate:"), view)
+    let _ = Objc.get1(window, Objc.sel(c"makeFirstResponder:"), view)
+    let _ = Objc.get1(app, Objc.sel(c"setDelegate:"), view)
+    let files = given("public.file-url")
+    let _ = Objc.get1(view, Objc.sel(c"registerForDraggedTypes:"), Objc.get1(Objc.class(c"NSArray"), Objc.sel(c"arrayWithObject:"), files))
+    Core.release(files)
+    let me = Window { app, window, view, layer, inbox, mode: given("kCFRunLoopDefaultMode") }
+    me.name(title)
+    me.menus(menus)
+    let _ = Objc.get(app, Objc.sel(c"finishLaunching"))
+    let _ = Objc.get(window, Objc.sel(c"center"))
+    // The Mac keeps the frame between runs under this name.
+    let kept = given("Spectre")
+    let _ = Objc.is1(window, Objc.sel(c"setFrameAutosaveName:"), kept)
+    Core.release(kept)
+    me
+}
+
+/// What the two hooks are given: whatever they need to find the app again.
+pub fn Window.tell(w: Window, what: u64) { std.hot.with_box_mut(w.inbox) { mut b: Inbox => b.told = what } }
+
+/// Puts it on the screen. `front` also takes the keyboard.
+pub fn Window.show(w: Window, front: bool) needs { Objc } {
+    if front {
+        let _ = Objc.get1(w.window, Objc.sel(c"makeKeyAndOrderFront:"), 0)
+        Objc.with_flag(w.app, Objc.sel(c"activateIgnoringOtherApps:"), true)
+    } else {
+        let _ = Objc.get1(w.window, Objc.sel(c"orderBack:"), 0)
+    }
+}
+
+/// The name in Mission Control and the Window menu; the window itself doesn't show it.
+pub fn Window.name(w: Window, title: str) needs { Objc, Core } {
+    let s = given(title)
+    let _ = Objc.get1(w.window, Objc.sel(c"setTitle:"), s)
+    Core.release(s)
+}
+
+/// Its size in points, and how many pixels there are to a point.
+pub fn Window.size(w: Window) -> (f64, f64, f64) needs { Objc } {
+    let r = Objc.rect(w.view, Objc.sel(c"bounds"))
+    (r.w, r.h, Objc.num(w.window, Objc.sel(c"backingScaleFactor")))
+}
+
+/// Whether any of it can be seen. There's no reason to draw what can't.
+pub fn Window.is_seen(w: Window) -> bool needs { Objc } { Objc.get(w.window, Objc.sel(c"occlusionState")) & 2 != 0 }
+
+pub fn Window.is_full_screen(w: Window) -> bool needs { Objc } { Objc.get(w.window, Objc.sel(c"styleMask")) & (1 << 14) != 0 }
+
+/// Moves the window along with the pointer until the button is let go.
+pub fn Window.drag(w: Window) needs { Objc } {
+    let e = Objc.get(w.app, Objc.sel(c"currentEvent"))
+    if e != 0 { let _ = Objc.get1(w.window, Objc.sel(c"performWindowDragWithEvent:"), e) }
+}
+
+pub fn Window.zoom(w: Window) needs { Objc } { let _ = Objc.get1(w.window, Objc.sel(c"performZoom:"), 0) }
+
+/// Whether this is the app in front.
+pub fn Window.is_active(w: Window) -> bool needs { Objc } { Objc.is(w.app, Objc.sel(c"isActive")) }
+
+/// Hops once in the Dock. Does nothing for the app in front.
+pub fn Window.call_attention(w: Window) needs { Objc } { let _ = Objc.get1(w.app, Objc.sel(c"requestUserAttention:"), 10) }
+
+@derive(Copy, Eq)
+pub enum Pointer { Arrow, Text, Hand, Across, Down }
+
+pub fn Window.pointer(_w: Window, p: Pointer) needs { Objc } {
+    let name = match p { .Arrow => c"arrowCursor", .Text => c"IBeamCursor", .Hand => c"pointingHandCursor", .Across => c"resizeLeftRightCursor", .Down => c"resizeUpDownCursor" }
+    let _ = Objc.get(Objc.get(Objc.class(c"NSCursor"), Objc.sel(name)), Objc.sel(c"set"))
+}
+
+/// Tells the input method where the text goes, in points from the top left corner.
+pub fn Window.caret(w: Window, at: Rect) { std.hot.with_box_mut(w.inbox) { mut b: Inbox => b.caret = at } }
+
+/// Sleeps until something happens, or this many milliseconds have passed.
+pub fn Window.next(w: Window, ms: Option<u64>) -> Event needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let dates = Objc.class(c"NSDate")
+    let until = if ms is .Some(n) { Objc.with_num(dates, Objc.sel(c"dateWithTimeIntervalSinceNow:"), n.to_f64() / 1000.0) } else { Objc.get(dates, Objc.sel(c"distantFuture")) }
+    while true {
+        if w.noted() is .Some(e) { return e }
+        let e = Objc.next_event(w.app, Objc.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), 0xffffffffffffffff, until, w.mode, true)
+        if e == 0 { return .Woken }
+        match Objc.get(e, Objc.sel(c"type")) {
+            10 => if w.key(e) is .Some(k) { return k }
+            // Ours, from `mac_ready`.
+            15 => return .Woken
+            _ => { let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e) }
+        }
+    }
+    .Woken
+}
+
+priv fn Window.noted(w: Window) -> Option<Event> {
+    std.hot.with_box_mut(w.inbox) { mut b: Inbox => if b.events.is_empty() { .None } else { (try b.events.remove(0)).ok() } }
+}
+
+/// A shortcut goes to the menu bar. Anything else goes to the input method first, which may keep it.
+priv fn Window.key(w: Window, e: u64) -> Option<Event> needs { Objc, Core } {
+    let mods = mods_of(e)
+    let code = Objc.small(e, Objc.sel(c"keyCode"))
+    let tab_key = code == 48 && mods.ctrl
+    if mods.cmd || tab_key {
+        let _ = Objc.is1(Objc.get(w.app, Objc.sel(c"mainMenu")), Objc.sel(c"performKeyEquivalent:"), e)
+        return .None
+    }
+    let bare = said(Objc.get1(e, Objc.sel(c"charactersByApplyingModifiers:"), 0))
+    let again = Objc.is(e, Objc.sel(c"isARepeat"))
+    // Control and the left option key belong to the shell; the right one types accents.
+    if mods.ctrl || mods.left_alt { return .Some(.Key { code, bare, text: "", mods, again }) }
+    let was = std.hot.with_box_mut(w.inbox) { mut b: Inbox => {
+        b.keying = true
+        b.typed = .None
+        b.composing
+    } }
+    let _ = Objc.get1(w.view, Objc.sel(c"interpretKeyEvents:"), Objc.get1(Objc.class(c"NSArray"), Objc.sel(c"arrayWithObject:"), e))
+    let (typed, composing) = std.hot.with_box_mut(w.inbox) { mut b: Inbox => {
+        b.keying = false
+        (std.mem.take(mut b.typed), b.composing)
+    } }
+    if composing { return .None }
+    if was { return if typed is .Some(t) { .Some(.Typed(t)) } else { .None } }
+    .Some(.Key { code, bare, text: typed ?? "", mods, again })
+}
+
+priv fn mods_of(e: u64) -> Mods needs { Objc } {
+    let f = Objc.get(e, Objc.sel(c"modifierFlags"))
+    let alt = f & ALT != 0
+    // Which of the two option keys: Apple's device-dependent bits.
+    let right = alt && f & 0x40 != 0
+    Mods { shift: f & SHIFT != 0, ctrl: f & CTRL != 0, left_alt: alt && !right, right_alt: right, cmd: f & CMD != 0 }
+}
+
+// The menu bar
+
+priv fn Window.menus(w: Window, menus: [Menu]) needs { Objc, Core } {
+    let bar = new_menu("")
+    for m in menus {
+        let holder = Objc.get(Objc.get(Objc.class(c"NSMenuItem"), Objc.sel(c"alloc")), Objc.sel(c"init"))
+        let list = new_menu(m.title)
+        for i in m.items { let _ = Objc.get1(list, Objc.sel(c"addItem:"), w.item(i)) }
+        let _ = Objc.get1(holder, Objc.sel(c"setSubmenu:"), list)
+        let _ = Objc.get1(bar, Objc.sel(c"addItem:"), holder)
+        if m.title == "Window" { let _ = Objc.get1(w.app, Objc.sel(c"setWindowsMenu:"), list) }
+    }
+    let _ = Objc.get1(w.app, Objc.sel(c"setMainMenu:"), bar)
+}
+
+priv fn new_menu(title: str) -> u64 needs { Objc, Core } {
+    let s = given(title)
+    let m = Objc.get1(Objc.get(Objc.class(c"NSMenu"), Objc.sel(c"alloc")), Objc.sel(c"initWithTitle:"), s)
+    Core.release(s)
+    m
+}
+
+/// An item with no title is a line between the others.
+priv fn Window.item(w: Window, i: Item) -> u64 needs { Objc, Core } {
+    if i.title.is_empty() { return Objc.get(Objc.class(c"NSMenuItem"), Objc.sel(c"separatorItem")) }
+    let title = given(i.title)
+    let key = given(i.key)
+    let action = Objc.sel(i.system ?? c"spectreMenu:")
+    let it = Objc.get3(Objc.get(Objc.class(c"NSMenuItem"), Objc.sel(c"alloc")), Objc.sel(c"initWithTitle:action:keyEquivalent:"), title, action, key)
+    Core.release(title)
+    Core.release(key)
+    let flags = (if i.mods.cmd { CMD } else { 0 }) | (if i.mods.shift { SHIFT } else { 0 }) | (if i.mods.ctrl { CTRL } else { 0 }) | (if i.mods.left_alt { ALT } else { 0 })
+    let _ = Objc.get1(it, Objc.sel(c"setKeyEquivalentModifierMask:"), flags)
+    let _ = Objc.get1(it, Objc.sel(c"setTag:"), i.id)
+    if i.system is .None { let _ = Objc.get1(it, Objc.sel(c"setTarget:"), w.view) }
+    it
+}

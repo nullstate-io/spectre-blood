@@ -1,0 +1,380 @@
+/// Everything the app knows, and what each event does to it. Nothing here draws.
+namespace spectre
+
+pub struct Tab { pub tree: Tree, pub focus: u64 }
+
+/// The line at the bottom is one of these at a time, so there's never a doubt about who has the keyboard.
+pub enum Bar {
+    Status
+    Find { needle: str, hits: Vec<vt.SearchMatch>, at: u64 }
+    /// These lines would run at once in a shell that can't tell pasting from typing.
+    Paste { text: str, lines: u64 }
+    /// Ending this would stop `running` commands.
+    Sure { end: End, running: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum End { Pane(u64), All }
+
+/// What the pointer has hold of.
+@derive(Copy, Eq)
+pub enum Grip {
+    Nothing
+    Text { pane: u64, start: Piece, by: By, x: f64, y: f64 }
+    Seam(Seam)
+    /// The program in this pane hears about it.
+    Program { pane: u64, button: vt.MouseButton }
+}
+
+@derive(Copy, Eq)
+pub enum By { Cell, Word, Line }
+
+pub struct Link { pub pane: u64, pub piece: Piece, pub goes: str }
+
+/// The window as the system describes it.
+@derive(Copy, Eq)
+pub struct Frame { pub w: u64 = 1800, pub h: u64 = 1130, pub scale: f64 = 2.0, pub lights: bool = true, pub cell_w: u64 = 16, pub cell_h: u64 = 34, pub label: u64 = 13 }
+
+pub struct App {
+    pub tabs: Vec<Tab> = []
+    pub at: u64 = 0
+    pub panes: Vec<Pane> = []
+    pub bar: Bar = .Status
+    pub frame: Frame = Frame {}
+    pub places: Places
+    pub home: str
+    /// Seconds between here and Greenwich.
+    pub zone: i64 = 0
+    /// Points; the letters of the shell.
+    pub size: f64 = USUAL
+    pub focus: bool = true
+    /// Under the pointer, while ⌘ is held.
+    pub link: Option<Link> = .None
+    pub grip: Grip = .Nothing
+    /// Something looks different now.
+    pub stale: bool = true
+    /// A shell has more to say than fit in one turn.
+    pub more: bool = false
+    pub done: bool = false
+    /// Shells that were asked to end, and when they're made to.
+    leaving: Vec<(Shell, u64)> = []
+    next: u64 = 1
+    guarded: bool = false
+    pointer: mac.Pointer = .Arrow
+}
+
+const SECOND: u64 = 1_000_000_000
+/// A command that took this long is worth a word when it's over.
+const LONG: u64 = 10 * SECOND
+/// What one shell may say before the others and the keyboard get their turn.
+const TURN: u64 = 512 * 1024
+/// A program gets this long to finish its picture.
+const PATIENCE: u64 = SECOND / 5
+
+pub fn App.new(home: str, size: f64) -> App {
+    App { home: home.clone(), size, places: arrange(0, 0, 1.0, true, [], .One(0)) }
+}
+
+// Finding things
+
+pub fn App.pane_index(a: App, id: u64) -> Option<u64> { a.panes.find_index({ p => p.id == id }) }
+
+/// The pane that hears the keyboard. There is one until the app is done.
+pub fn App.here(a: App) -> Option<u64> { if a.at < a.tabs.len() { a.pane_index(a.tabs[a.at].focus) } else { .None } }
+
+pub fn App.grid_of(a: App, id: u64) -> Option<Grid> {
+    for (pane, area) in a.places.panes { if pane == id { return .Some(grid(area, (a.frame.cell_w, a.frame.cell_h), a.frame.scale)) } }
+    .None
+}
+
+/// What a tab is called: what its program calls itself, or the folder it's in.
+pub fn App.tab_name(a: App, i: u64) -> str {
+    let .Some(p) = a.pane_index(a.tabs[i].focus) else { return "" }
+    if !a.panes[p].title.is_empty() { return a.panes[p].title.clone() }
+    let folder = a.panes[p].folder()
+    if folder.is_empty() || folder == a.home { return "~" }
+    if folder == "/" { return folder }
+    std.path.file_name(folder) ?? folder
+}
+
+/// What happened in a tab that isn't being looked at. Bad news first.
+pub fn App.tab_news(a: App, i: u64) -> Option<bool> {
+    let news: Option<bool> = .None
+    for id in a.tabs[i].tree.ids() {
+        if a.pane_index(id) is .Some(p) { if a.panes[p].news is .Some(well) { news = .Some(well && (news ?? true)) } }
+    }
+    news
+}
+
+// Tabs and panes
+
+/// Puts everything in its place, and tells the shells that got another size.
+pub fn App.place(mut a: App) needs { Shells } {
+    a.stale = true
+    if a.at >= a.tabs.len() { return }
+    let names: Vec<u64> = []
+    for i in 0..a.tabs.len() {
+        let letters = std.num.clamp(std.text.str_width(a.tab_name(i)), 6, 28) + 3
+        names.push(letters * a.frame.label + px(30.0, a.frame.scale))
+    }
+    let f = a.frame
+    a.places = arrange(f.w, f.h, f.scale, f.lights, names, a.tabs[a.at].tree)
+    for i in 0..a.panes.len() {
+        let .Some(g) = a.grid_of(a.panes[i].id) else { continue }
+        let (w, h) = (g.cols * f.cell_w, g.rows * f.cell_h)
+        if a.panes[i].term.cols() == g.cols && a.panes[i].term.rows() == g.rows { continue }
+        a.panes[i].term.resize_with_pixels(vt.GridSize.new(g.rows, g.cols), .Some(vt.PixelSize.new(w.to_u32(), h.to_u32())))
+        if a.panes[i].life is .Running { Shells.resize(a.panes[i].shell, g.cols, g.rows, w, h) }
+    }
+}
+
+/// Starts a shell in the folder of the one in use. None when the Mac won't.
+pub fn App.new_pane(mut a: App) -> Option<u64> needs { Shells, std.sys.Clock } {
+    let cwd = if a.here() is .Some(i) { a.panes[i].folder() } else { "" }
+    let f = a.frame
+    let whole = Area { x: 0, y: px(STRIP, f.scale), w: f.w, h: std.num.max(f.h, px(STRIP + STATUS, f.scale)) - px(STRIP + STATUS, f.scale) }
+    let g = grid(whole, (f.cell_w, f.cell_h), f.scale)
+    let .Some(shell) = Shells.start(Start { cwd, cols: g.cols, rows: g.rows, w: g.cols * f.cell_w, h: g.rows * f.cell_h }) else { return .None }
+    let id = a.next
+    a.next += 1
+    a.panes.push(Pane.new(id, shell, g, std.sys.Clock.now()))
+    .Some(id)
+}
+
+pub fn App.new_tab(mut a: App) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(id) = a.new_pane() else { return }
+    let to = if a.tabs.is_empty() { 0 } else { a.at + 1 }
+    a.tabs.insert(to, Tab { tree: .One(id), focus: id }) ?? a.tabs.push(Tab { tree: .One(id), focus: id })
+    a.go(to)
+}
+
+pub fn App.split(mut a: App, across: bool) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(id) = a.new_pane() else { return }
+    let t = a.tabs[a.at].tree.clone()
+    a.tabs[a.at] = Tab { tree: t.split(a.tabs[a.at].focus, across, id), focus: id }
+    a.place()
+    a.look()
+}
+
+/// Shows a tab.
+pub fn App.go(mut a: App, to: u64) needs { Shells, Desk } {
+    a.at = to
+    a.bar = .Status
+    a.link = .None
+    a.place()
+    a.look()
+}
+
+/// The person looks at another pane now.
+priv fn App.look(mut a: App) needs { Shells, Desk } {
+    a.stale = true
+    for id in a.tabs[a.at].tree.ids() { if a.pane_index(id) is .Some(p) { a.panes[p].news = .None } }
+    Desk.name(a.tab_name(a.at))
+    a.guard()
+}
+
+pub fn App.focus_on(mut a: App, id: u64) needs { Shells, Desk } {
+    if a.tabs[a.at].focus == id { return }
+    if a.here() is .Some(i) { a.tell_focus(i, false) }
+    a.tabs[a.at].focus = id
+    a.bar = .Status
+    if a.here() is .Some(i) { a.tell_focus(i, true) }
+    a.look()
+}
+
+pub fn App.tell_focus(mut a: App, i: u64, on: bool) needs { Shells } {
+    let b = a.panes[i].term.encode_focus(on)
+    a.send(i, b.view_of())
+}
+
+/// Other apps can't read the keyboard while a password is asked for here.
+pub fn App.guard(mut a: App) needs { Shells, Desk } {
+    let asks = a.is_asking_password()
+    if asks != a.guarded {
+        a.guarded = asks
+        a.stale = true
+        Desk.guard(asks)
+    }
+}
+
+priv fn App.is_asking_password(a: App) -> bool needs { Shells } {
+    let .Some(i) = a.here() else { return false }
+    a.focus && a.panes[i].life is .Running && Shells.is_asking_password(a.panes[i].shell)
+}
+
+pub fn App.guards(a: App) -> bool { a.guarded }
+
+/// How many commands run in these panes, as far as the shells said.
+priv fn App.running(a: App, ids: [u64]) -> u64 {
+    let n: u64 = 0
+    for id in ids { if a.pane_index(id) is .Some(p) { if a.panes[p].job is .Running { .. } && a.panes[p].life is .Running { n += 1 } } }
+    n
+}
+
+pub fn App.ask_to_end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
+    let ids: Vec<u64> = match end { .Pane(id) => [id], .All => { let all: Vec<u64> = []; for p in a.panes { all.push(p.id) }; all } }
+    let running = a.running(ids)
+    if running == 0 { a.end(end) } else {
+        a.bar = .Sure { end, running }
+        a.stale = true
+    }
+}
+
+pub fn App.end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
+    a.bar = .Status
+    match end {
+        .Pane(id) => a.drop_pane(id)
+        .All => {
+            for p in a.panes { if p.life is .Running { a.leaving.push((p.shell, std.sys.Clock.now() + SECOND)) } }
+            for l in a.leaving { Shells.hang_up(l.0) }
+            a.panes.clear()
+            a.tabs.clear()
+            a.done = true
+        }
+    }
+}
+
+/// Takes a pane away, and its tab when that was all it had.
+pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(i) = a.pane_index(id) else { return }
+    let .Ok(p) = try a.panes.remove(i) else { return }
+    if p.life is .Running {
+        Shells.hang_up(p.shell)
+        a.leaving.push((p.shell, std.sys.Clock.now() + SECOND))
+    }
+    a.grip = .Nothing
+    a.link = .None
+    let .Some(t) = a.tabs.find_index({ t => t.tree.ids().contains(id) }) else { return }
+    let tree = a.tabs[t].tree.clone()
+    if tree.without(id) is .Some(rest) {
+        let focus = if a.tabs[t].focus == id { rest.ids()[0] } else { a.tabs[t].focus }
+        a.tabs[t] = Tab { tree: rest, focus }
+    } else {
+        let _ = try a.tabs.remove(t)
+        if a.at > t || a.at == a.tabs.len() && a.at > 0 { a.at -= 1 }
+    }
+    if a.tabs.is_empty() { a.done = true } else { a.go(a.at) }
+}
+
+// Shells
+
+/// Gives a pane's shell some bytes, now or as soon as it takes them.
+pub fn App.send(mut a: App, i: u64, bytes: [u8]) needs { Shells } {
+    if bytes.is_empty() || !(a.panes[i].life is .Running) { return }
+    a.panes[i].outbox.push_bytes(bytes)
+    a.flush(i)
+}
+
+priv fn App.flush(mut a: App, i: u64) needs { Shells } {
+    if a.panes[i].outbox.len() == 0 || !(a.panes[i].life is .Running) { return }
+    let n = Shells.write(a.panes[i].shell, a.panes[i].outbox.view_of())
+    a.panes[i].outbox.consume(n)
+    if a.panes[i].outbox.len() > 0 { Shells.listen(a.panes[i].shell, true) }
+}
+
+/// Reads what every shell printed.
+pub fn App.hear_shells(mut a: App) needs { Shells, Desk, std.sys.Clock } {
+    a.more = false
+    let now = std.sys.Clock.now()
+    let over: Vec<u64> = []
+    let buffer = std.bytes.Bytes.new()
+    for i in 0..a.panes.len() {
+        if !(a.panes[i].life is .Running) { continue }
+        let total: u64 = 0
+        while true {
+            buffer.clear()
+            let said = Shells.read(a.panes[i].shell, mut buffer)
+            if said is .Gone {
+                a.lost(i, now, mut over)
+                break
+            }
+            if said is .Nothing {
+                if total > 0 || a.panes[i].outbox.len() > 0 { a.flush(i) }
+                break
+            }
+            total += buffer.len()
+            a.heard(i, buffer.view_of(), now)
+            if total >= TURN {
+                a.more = true
+                break
+            }
+        }
+        if a.panes[i].life is .Running { Shells.listen(a.panes[i].shell, a.panes[i].outbox.len() > 0) }
+    }
+    for id in over { a.drop_pane(id) }
+    if !a.done { a.guard() }
+    a.see_off(now)
+}
+
+priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Desk, std.sys.Clock } {
+    let id = a.panes[i].id
+    let shown = a.grid_of(id) is .Some(_)
+    let name = a.tab_name_of(id)
+    let news = a.panes[i].feed(bytes, now, std.sys.Clock.wall().ns / 1_000_000_000)
+    if shown { a.stale = true }
+    for n in news {
+        if n is .Finished { status, took } { if !shown { a.panes[i].news = .Some(status == 0) } else if !a.focus && took >= LONG { Desk.call() } }
+        if n is .Bell { if !a.focus { Desk.call() } else if !shown { a.panes[i].news = .Some(a.panes[i].news ?? true) } }
+        a.stale = true
+    }
+    if a.tab_name_of(id) != name {
+        a.place()
+        if a.tabs[a.at].focus == id { Desk.name(a.tab_name(a.at)) }
+    }
+}
+
+priv fn App.tab_name_of(a: App, id: u64) -> str {
+    for i in 0..a.tabs.len() { if a.tabs[i].focus == id { return a.tab_name(i) } }
+    ""
+}
+
+/// A shell ended by itself. Its pane goes too, unless it ended so soon that something must be wrong.
+priv fn App.lost(mut a: App, i: u64, now: u64, mut over: Vec<u64>) needs { Shells } {
+    let status = Shells.bury(a.panes[i].shell)
+    a.panes[i].life = .Ended { status }
+    a.stale = true
+    if now - a.panes[i].born > 2 * SECOND || status == .Some(0) { over.push(a.panes[i].id) }
+}
+
+/// Lets go of shells that were asked to end.
+priv fn App.see_off(mut a: App, now: u64) needs { Shells } {
+    let left: Vec<(Shell, u64)> = []
+    let rest = std.bytes.Bytes.new()
+    for (s, by) in a.leaving {
+        rest.clear()
+        if Shells.read(s, mut rest) is .Gone || now >= by { let _ = Shells.bury(s) } else {
+            Shells.listen(s, false)
+            left.push((s, by))
+        }
+    }
+    a.leaving = left
+}
+
+pub fn App.is_leaving(a: App) -> bool { !a.leaving.is_empty() }
+
+/// How long `next` may sleep, in milliseconds, when nothing happens by itself. `drawn` is when the picture
+/// was last drawn.
+pub fn App.wait(a: App, now: u64, drawn: u64) -> Option<u64> {
+    if a.more { return .Some(0) }
+    let by: Option<u64> = .None
+    if a.stale { by = .Some(std.num.max(a.due(drawn), now)) }
+    for (_, end) in a.leaving { by = .Some(std.num.min(by ?? end, end)) }
+    if a.grip is .Text { y, pane, .. } { if a.outside(pane, y) != 0 { by = .Some(std.num.min(by ?? now + SECOND / 25, now + SECOND / 25)) } }
+    let .Some(t) = by else { return .None }
+    .Some(if t <= now { 0 } else { (t - now) / 1_000_000 + 1 })
+}
+
+/// When the next picture may be drawn: 120 in a second at most, and not halfway through a program's.
+pub fn App.due(a: App, drawn: u64) -> u64 {
+    let at = drawn + SECOND / 120
+    for (id, _) in a.places.panes { if a.pane_index(id) is .Some(i) { if a.panes[i].held is .Some(since) { at = std.num.max(at, since + PATIENCE) } } }
+    at
+}
+
+/// The lines on show in the pane that hears the keyboard.
+pub fn App.on_show(a: App) -> str {
+    let .Some(i) = a.here() else { return "" }
+    let out = ""
+    for r in 0..a.panes[i].term.rows() { out.push("${a.panes[i].term.row_text(r).trim()}\n") }
+    out
+}

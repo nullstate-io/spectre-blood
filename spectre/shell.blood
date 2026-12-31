@@ -1,0 +1,148 @@
+/// Shells, and the little that's asked of them.
+namespace spectre
+
+/// A running shell. Whoever started it says `hang_up` or `bury` once.
+@derive(Copy, Eq, Show)
+pub struct Shell { raw: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Said { Something, Nothing, Gone }
+
+pub struct Start { pub cwd: str, pub cols: u64, pub rows: u64, pub w: u64, pub h: u64 }
+
+pub service Shells {
+    /// None when it can't be started.
+    fn start(how: Start) -> Option<Shell>
+    /// Adds what it printed to `into`, without waiting for more.
+    fn read(s: Shell, mut into: std.bytes.Bytes) -> Said
+    /// How many of these it took. It takes fewer when it's busy.
+    fn write(s: Shell, bytes: [u8]) -> u64
+    fn resize(s: Shell, cols: u64, rows: u64, w: u64, h: u64)
+    /// It's asking for something it doesn't show, as `sudo` does.
+    fn is_asking_password(s: Shell) -> bool
+    /// Wakes the window when there's something to read, or room to write.
+    fn listen(s: Shell, writable: bool)
+    /// Asks it to end, as closing a window does. It has to be read until it's `Gone`, then buried.
+    fn hang_up(s: Shell)
+    /// Lets go of one that's gone, or ends it now. Its exit status, when it had one.
+    fn bury(s: Shell) -> Option<u32>
+}
+
+priv struct Kept { heard: mac.Heard, fd: i32 }
+priv linear struct Held { p: pty.Pty, k: Kept }
+
+pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, mac.Core, mac.Back } {
+    fn start(how: Start) -> Option<Shell> {
+        let home = std.sys.Env.var("HOME") ?? "/"
+        let program = std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh"
+        let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Spectre"), ("TERM_PROGRAM_VERSION", VERSION)]
+        if std.sys.Env.var_non_empty("LANG") is .None { set.push(("LANG", "en_US.UTF-8")) }
+        if program.ends_with("/zsh") && hooks(home) is .Some(dir) {
+            set.push(("SPECTRE_ZDOTDIR", std.sys.Env.var("ZDOTDIR") ?? ""))
+            set.push(("ZDOTDIR", dir))
+        }
+        let cwd = if how.cwd.is_empty() || !(std.sys.Fs.exists(how.cwd) ?? false) { home } else { how.cwd.clone() }
+        let options = pty.SpawnOptions { cwd, env: .Overlay { set, unset: ["TERM_SESSION_ID", "TERMINFO"] }, size: size_of_grid(how.cols, how.rows, how.w, how.h) }
+        let p = pty.Pty.spawn(program, ["-l"], options) catch { std.sys.IoError { .. } => return .None }
+        let .Some(fd) = p.wait_handle().as_raw_fd() else {
+            let _ = pty.Pty.kill_and_close(move p)
+            return .None
+        }
+        // A shell that doesn't read must not hold up the window.
+        std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { .. } => () }
+        let heard = w.listen(fd)
+        heard.again(false)
+        match move std.hot.try_box_new(Held { p, k: Kept { heard, fd } }) {
+            .Ok(raw) => .Some(Shell { raw })
+            .Err(Held { p: lost, .. }) => {
+                heard.stop()
+                let _ = pty.Pty.kill_and_close(move lost)
+                .None
+            }
+        }
+    }
+
+    fn read(s: Shell, mut into: std.bytes.Bytes) -> Said {
+        let h = std.hot.box_take<Held>(s.raw)
+        let said: Said = match try h.p.read_within(mut into, std.time.nanos(0)) {
+            .Ok(n) => if n == 0 { .Gone } else { .Something }
+            .Err(e) => if e.kind is .TimedOut | .WouldBlock { .Nothing } else { .Gone }
+        }
+        std.hot.box_put(s.raw, move h)
+        said
+    }
+
+    fn write(s: Shell, bytes: [u8]) -> u64 {
+        let h = std.hot.box_take<Held>(s.raw)
+        let n = h.p.write_some(bytes) ?? 0
+        std.hot.box_put(s.raw, move h)
+        n
+    }
+
+    fn resize(s: Shell, cols: u64, rows: u64, w: u64, h: u64) {
+        let held = std.hot.box_take<Held>(s.raw)
+        // One that has just ended has no size any more.
+        held.p.resize(size_of_grid(cols, rows, w, h)) catch { std.sys.IoError { .. } => () }
+        std.hot.box_put(s.raw, move held)
+    }
+
+    fn is_asking_password(s: Shell) -> bool {
+        let h = std.hot.box_take<Held>(s.raw)
+        let asks = h.p.line_mode().is_password_prompt()
+        std.hot.box_put(s.raw, move h)
+        asks
+    }
+
+    fn listen(s: Shell, writable: bool) {
+        let h = std.hot.box_take<Held>(s.raw)
+        h.k.heard.again(writable)
+        std.hot.box_put(s.raw, move h)
+    }
+
+    fn hang_up(s: Shell) {
+        let h = std.hot.box_take<Held>(s.raw)
+        h.p.signal(.Hangup) catch { std.sys.IoError { .. } => () }
+        std.hot.box_put(s.raw, move h)
+    }
+
+    fn bury(s: Shell) -> Option<u32> {
+        let Held { p, k } = std.hot.box_into_inner<Held>(s.raw)
+        k.heard.stop()
+        pty.Pty.kill_and_close(move p).code()
+    }
+}
+
+priv fn size_of_grid(cols: u64, rows: u64, w: u64, h: u64) -> pty.WinSize {
+    pty.WinSize { rows: small(rows), cols: small(cols), xpixel: small(w), ypixel: small(h) }
+}
+
+priv fn small(n: u64) -> u16 { std.num.min(n, 65535).to_u16() }
+
+/// The folder zsh starts in, so that it says where each command begins and ends. None when it can't be
+/// written; then the shell works as always, without the marks.
+priv fn hooks(home: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = "$home/Library/Application Support/Spectre/zsh"
+    let file = "$dir/.zshenv"
+    if (std.sys.Fs.read_text(file) ?? "") == ZSH { return .Some(dir) }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return .None }
+    std.sys.Fs.write_atomic(file, ZSH) catch { std.sys.IoError { .. } => return .None }
+    .Some(dir)
+}
+
+pub const ZSH: str = r##"# Written by Spectre. zsh starts here, then reads your own files as always.
+if [[ -n "$SPECTRE_ZDOTDIR" ]]; then export ZDOTDIR="$SPECTRE_ZDOTDIR"; else unset ZDOTDIR; fi
+unset SPECTRE_ZDOTDIR
+[[ -r "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+if [[ -o interactive ]]; then
+  _spectre_before() {
+    local ended=$?
+    [[ -n "$_spectre_ran" ]] && printf '\e]133;D;%d\a' $ended
+    _spectre_ran=
+    printf '\e]7;%s\a\e]133;A\a' "$PWD"
+  }
+  _spectre_after() { _spectre_ran=1; printf '\e]133;C\a' }
+  typeset -ga precmd_functions preexec_functions
+  precmd_functions=(_spectre_before $precmd_functions)
+  preexec_functions=(_spectre_after $preexec_functions)
+fi
+"##

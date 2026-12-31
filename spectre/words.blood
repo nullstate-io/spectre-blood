@@ -1,0 +1,51 @@
+/// Words and links in a line of cells. An empty cell is the second half of a wide letter, or nothing.
+namespace spectre
+
+/// 0 for blank, 1 for what belongs to a word or a path, 2 for the rest.
+priv fn sort_of(cell: str) -> u64 {
+    if cell.is_empty() || cell == " " { return 0 }
+    let c = cell.byte(0)
+    if c >= 128 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { return 1 }
+    if "_-./~@%+#=:?&".contains(cell) { 1 } else { 2 }
+}
+
+/// The first and last cell of the word at `at`.
+pub fn word_in(cells: [str], at: u64) -> (u64, u64) {
+    let k = sort_of(cells[at])
+    if k == 2 { return (at, at) }
+    let (from, to) = (at, at)
+    while from > 0 && sort_of(cells[from - 1]) == k { from -= 1 }
+    while to + 1 < cells.len() && sort_of(cells[to + 1]) == k { to += 1 }
+    // A sentence or a path in a message often ends right behind the word.
+    while k == 1 && to > at && (cells[to] == "." || cells[to] == ":" || cells[to] == "?") { to -= 1 }
+    (from, to)
+}
+
+priv fn ends(c: str) -> bool { c.is_empty() || " \"'<>`".contains(c) }
+
+/// The first and last cell of the web address at `at`.
+pub fn link_in(cells: [str], at: u64) -> Option<(u64, u64)> {
+    if ends(cells[at]) { return .None }
+    let (from, to) = (at, at)
+    while from > 0 && !ends(cells[from - 1]) { from -= 1 }
+    while to + 1 < cells.len() && !ends(cells[to + 1]) { to += 1 }
+    // It may stand behind something, as in `(https://...)`.
+    let start: Option<u64> = .None
+    for i in from..at + 1 { if says(cells, i, to, "https://") || says(cells, i, to, "http://") { start = .Some(i) } }
+    let .Some(s) = start else { return .None }
+    let open: u64 = 0
+    for i in s..to + 1 { if cells[i] == "(" { open += 1 } }
+    while to > s {
+        let c = cells[to]
+        if c == ")" && open > 0 { break }
+        if !".,;:!?)]}".contains(c) { break }
+        to -= 1
+    }
+    if at > to { .None } else { .Some((s, to)) }
+}
+
+priv fn says(cells: [str], at: u64, last: u64, what: str) -> bool {
+    if at + what.len() > last { return false }
+    for i in 0..what.len() { if cells[at + i] != what[i..i + 1] { return false } }
+    true
+}

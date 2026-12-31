@@ -1,0 +1,173 @@
+/// Where things are. Everything is in whole pixels from the window's top left corner.
+namespace spectre
+
+@derive(Copy, Eq, Show)
+pub struct Area { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+pub fn Area.has(a: Area, x: f64, y: f64) -> bool { x >= a.x.to_f64() && y >= a.y.to_f64() && x < (a.x + a.w).to_f64() && y < (a.y + a.h).to_f64() }
+
+/// The panes of a tab: one, or two halves that are each the same again.
+@derive(Eq, Show)
+pub enum Tree {
+    One(u64)
+    Two { across: bool, part: f64, a: Tree, b: Tree }
+}
+
+/// The line between two halves. `n` counts them from the top of the tree.
+@derive(Copy, Eq, Show)
+pub struct Seam { pub n: u64, pub at: Area, pub across: bool, pub within: Area }
+
+const SEAM: u64 = 2
+
+/// Whether a point is close enough to take hold of it.
+pub fn Seam.is_near(s: Seam, x: f64, y: f64) -> bool {
+    let wide = Area { x: std.num.max(s.at.x, 6) - 6, y: std.num.max(s.at.y, 6) - 6, w: s.at.w + 12, h: s.at.h + 12 }
+    wide.has(x, y)
+}
+
+pub fn Tree.lay(t: Tree, a: Area, mut panes: Vec<(u64, Area)>, mut seams: Vec<Seam>) {
+    match t {
+        .One(id) => panes.push((id, a))
+        .Two { across, part, a: first, b: second } => {
+            let n = seams.len()
+            let long = if across { a.w } else { a.h }
+            let room = std.num.max(long, SEAM) - SEAM
+            let cut = std.num.min((room.to_f64() * part).round().max(0.0).to_u64(), room)
+            let (one, line, two) = if across {
+                (Area { w: cut, ..a }, Area { x: a.x + cut, w: SEAM, ..a }, Area { x: a.x + cut + SEAM, w: room - cut, ..a })
+            } else {
+                (Area { h: cut, ..a }, Area { y: a.y + cut, h: SEAM, ..a }, Area { y: a.y + cut + SEAM, h: room - cut, ..a })
+            }
+            seams.push(Seam { n, at: line, across, within: a })
+            first.lay(one, mut panes, mut seams)
+            second.lay(two, mut panes, mut seams)
+        }
+    }
+}
+
+pub fn Tree.ids(t: Tree) -> Vec<u64> {
+    let out: Vec<u64> = []
+    t.list(mut out)
+    out
+}
+
+priv fn Tree.list(t: Tree, mut out: Vec<u64>) {
+    match t {
+        .One(id) => out.push(id)
+        .Two { a, b, .. } => {
+            a.list(mut out)
+            b.list(mut out)
+        }
+    }
+}
+
+/// Puts `new` beside or below `id`.
+pub fn Tree.split(move t: Tree, id: u64, across: bool, new: u64) -> Tree {
+    match move t {
+        .One(it) => if it == id { .Two { across, part: 0.5, a: .One(it), b: .One(new) } } else { .One(it) }
+        .Two { across: how, part, a, b } => .Two { across: how, part, a: a.split(id, across, new), b: b.split(id, across, new) }
+    }
+}
+
+/// What's left without `id`; nothing when that was all.
+pub fn Tree.without(move t: Tree, id: u64) -> Option<Tree> {
+    match move t {
+        .One(it) => if it == id { .None } else { .Some(.One(it)) }
+        .Two { across, part, a, b } => match (a.without(id), b.without(id)) {
+            (.Some(x), .Some(y)) => .Some(.Two { across, part, a: x, b: y })
+            (.Some(x), .None) => .Some(x)
+            (.None, .Some(y)) => .Some(y)
+            (.None, .None) => .None
+        }
+    }
+}
+
+/// The same with seam `n` moved. Neither side gets smaller than a tenth.
+pub fn Tree.pulled(move t: Tree, n: u64, to: f64) -> Tree {
+    let count: u64 = 0
+    t.pulled_from(n, to, mut count)
+}
+
+priv fn Tree.pulled_from(move t: Tree, n: u64, to: f64, mut count: u64) -> Tree {
+    match move t {
+        .One(id) => .One(id)
+        .Two { across, part, a, b } => {
+            let now = if count == n { to.max(0.1).min(0.9) } else { part }
+            count += 1
+            let first = a.pulled_from(n, to, mut count)
+            .Two { across, part: now, a: first, b: b.pulled_from(n, to, mut count) }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Left, Right, Up, Down }
+
+/// The pane next to `id` in a direction: the closest one that shares some edge with it.
+pub fn beside(panes: [(u64, Area)], id: u64, way: Way) -> Option<u64> {
+    let .Some(i) = panes.find_index({ p => p.0 == id }) else { return .None }
+    let me = panes[i].1
+    let best: Option<(u64, u64)> = .None
+    for (other, a) in panes {
+        if other == id { continue }
+        let far: Option<u64> = match way {
+            .Left => if a.x + a.w <= me.x { .Some(me.x - a.x - a.w) } else { .None }
+            .Right => if a.x >= me.x + me.w { .Some(a.x - me.x - me.w) } else { .None }
+            .Up => if a.y + a.h <= me.y { .Some(me.y - a.y - a.h) } else { .None }
+            .Down => if a.y >= me.y + me.h { .Some(a.y - me.y - me.h) } else { .None }
+        }
+        let shares = if way is .Left | .Right { a.y < me.y + me.h && me.y < a.y + a.h } else { a.x < me.x + me.w && me.x < a.x + a.w }
+        if far is .Some(d) && shares {
+            let closer = if best is .Some(b) { d < b.1 } else { true }
+            if closer { best = .Some((other, d)) }
+        }
+    }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+/// Points as pixels.
+pub fn px(points: f64, scale: f64) -> u64 { (points * scale).round().max(0.0).to_u64() }
+
+/// The whole window.
+pub struct Places {
+    pub strip: Area
+    pub status: Area
+    /// One for each tab, then the one that makes a new tab.
+    pub tabs: Vec<Area>
+    pub panes: Vec<(u64, Area)>
+    pub seams: Vec<Seam>
+}
+
+/// `names` are how wide the tabs would like to be.
+pub fn arrange(w: u64, h: u64, scale: f64, lights: bool, names: [u64], tree: Tree) -> Places {
+    let (top, low) = (px(STRIP, scale), px(STATUS, scale))
+    let strip = Area { x: 0, y: 0, w, h: top }
+    let status = Area { x: 0, y: std.num.max(h, low) - low, w, h: low }
+    let x = if lights { px(LIGHTS, scale) } else { 0 }
+    let more = px(STRIP, scale)
+    let room = std.num.max(w, x + more + px(40.0, scale)) - x - more - px(40.0, scale)
+    let wish: u64 = 0
+    for n in names { wish += n }
+    let tabs: Vec<Area> = []
+    for n in names {
+        let wide = if wish <= room { n } else { room / names.len() }
+        tabs.push(Area { x, y: 0, w: wide, h: top })
+        x += wide
+    }
+    tabs.push(Area { x, y: 0, w: more, h: top })
+    let panes: Vec<(u64, Area)> = []
+    let seams: Vec<Seam> = []
+    tree.lay(Area { x: 0, y: top, w, h: std.num.max(status.y, top) - top }, mut panes, mut seams)
+    Places { strip, status, tabs, panes, seams }
+}
+
+/// The grid of letters inside a pane.
+@derive(Copy, Eq, Show)
+pub struct Grid { pub x: u64, pub y: u64, pub cols: u64, pub rows: u64 }
+
+pub fn grid(a: Area, cell: (u64, u64), scale: f64) -> Grid {
+    let (rail, edge, pad) = (px(RAIL, scale), px(EDGE, scale), px(PAD, scale))
+    let cols = (std.num.max(a.w, rail + edge) - rail - edge) / cell.0
+    let rows = (std.num.max(a.h, pad * 2) - pad * 2) / cell.1
+    Grid { x: a.x + rail, y: a.y + pad, cols: std.num.max(cols, 2), rows: std.num.max(rows, 1) }
+}

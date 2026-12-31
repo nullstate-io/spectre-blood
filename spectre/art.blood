@@ -1,0 +1,160 @@
+/// Lines, blocks, dots and arrows that have to meet their neighbors exactly. A font's own leave gaps when
+/// a line of text is higher than its letters, so these are drawn to fill the cell.
+namespace spectre
+
+/// How much of each pixel of a `w` by `h` cell is covered, 0 to 255. None for a letter the font draws.
+pub fn art(c: u32, w: u64, h: u64) -> Option<Vec<u8>> {
+    let out = Vec.filled<u8>(w * h, 0)
+    let t = std.num.max((h + 8) / 17, 1)
+    if c >= 0x2500 && c <= 0x257f {
+        if c >= 0x256d && c <= 0x2570 { bend(mut out, w, h, t, c) } else if c >= 0x2571 && c <= 0x2573 { return .None } else if dashes(c) is .Some((n, thick, down)) { dash(mut out, w, h, n, if thick { t * 2 } else { t }, down) } else { lines(mut out, w, h, t, ARMS[(c - 0x2500).to_u64()]) }
+    } else if c >= 0x2580 && c <= 0x259f { block(mut out, w, h, c) } else if c >= 0x2800 && c <= 0x28ff { dots(mut out, w, h, c - 0x2800) } else if c >= 0xe0b0 && c <= 0xe0b6 && c != 0xe0b5 { arrow(mut out, w, h, t, c) } else { return .None }
+    .Some(out)
+}
+
+priv fn box(mut out: [u8], w: u64, x0: u64, y0: u64, x1: u64, y1: u64, v: u8) {
+    for y in y0..std.num.min(y1, out.len() / w) { for x in x0..std.num.min(x1, w) { out[y * w + x] = v } }
+}
+
+/// Two bits for each arm, the lowest first: up, right, down, left. 1 is thin, 2 thick, 3 double.
+const ARMS: [u8; 128] = [
+    0x44, 0x88, 0x11, 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0x14, 0x18, 0x24, 0x28
+    0x50, 0x90, 0x60, 0xa0, 0x05, 0x09, 0x06, 0x0a, 0x41, 0x81, 0x42, 0x82, 0x15, 0x19, 0x16, 0x25
+    0x26, 0x1a, 0x29, 0x2a, 0x51, 0x91, 0x52, 0x61, 0x62, 0x92, 0xa1, 0xa2, 0x54, 0x94, 0x58, 0x98
+    0x64, 0xa4, 0x68, 0xa8, 0x45, 0x85, 0x49, 0x89, 0x46, 0x86, 0x4a, 0x8a, 0x55, 0x95, 0x59, 0x99
+    0x56, 0x65, 0x66, 0x96, 0x5a, 0xa5, 0x69, 0x9a, 0xa9, 0xa6, 0x6a, 0xaa, 0, 0, 0, 0
+    0xcc, 0x33, 0x1c, 0x34, 0x3c, 0xd0, 0x70, 0xf0, 0x0d, 0x07, 0x0f, 0xc1, 0x43, 0xc3, 0x1d, 0x37
+    0x3f, 0xd1, 0x73, 0xf3, 0xdc, 0x74, 0xfc, 0xcd, 0x47, 0xcf, 0xdd, 0x77, 0xff, 0, 0, 0
+    0, 0, 0, 0, 0x40, 0x01, 0x04, 0x10, 0x80, 0x02, 0x08, 0x20, 0x48, 0x21, 0x84, 0x12
+]
+
+/// Where the strokes of an arm lie across it.
+priv fn strokes(kind: u8, long: u64, t: u64) -> (u64, u64) {
+    let mid = (long - std.num.min(t, long)) / 2
+    match kind {
+        2 => (std.num.max(mid, t / 2) - t / 2, std.num.max(mid, t / 2) - t / 2 + t * 2)
+        3 => (std.num.max(mid, t) - t, mid + t * 2)
+        _ => (mid, mid + t)
+    }
+}
+
+priv fn lines(mut out: [u8], w: u64, h: u64, t: u64, arms: u8) {
+    // Up, right, down and left. `o` is the left one: `w` is taken.
+    let (n, e, s, o) = (arms & 3, arms >> 2 & 3, arms >> 4 & 3, arms >> 6)
+    let across = std.num.max(n, s)
+    let along = std.num.max(e, o)
+    let (vx0, vx1) = strokes(across, w, t)
+    let (hy0, hy1) = strokes(along, h, t)
+    for (kind, first) in [(o, true), (e, false)] {
+        if kind == 0 { continue }
+        let (y0, y1) = strokes(kind, h, t)
+        if kind < 3 {
+            // A single line stops at the near side of a double one, unless it goes on behind it.
+            let through = across < 3 || e != 0 && o != 0
+            if first { box(mut out, w, 0, y0, if through { vx1 } else { vx0 + t }, y1, 255) } else { box(mut out, w, if through { vx0 } else { vx1 - t }, y0, w, y1, 255) }
+            continue
+        }
+        for (y, side) in [(y0, n), (y1 - t, s)] {
+            // Each of the two turns off where the line on its side does.
+            let (to, from) = if side == 3 { (vx0 + t, vx1 - t) } else { (vx1, vx0) }
+            if first { box(mut out, w, 0, y, to, y + t, 255) } else { box(mut out, w, from, y, w, y + t, 255) }
+        }
+    }
+    for (kind, first) in [(n, true), (s, false)] {
+        if kind == 0 { continue }
+        let (x0, x1) = strokes(kind, w, t)
+        if kind < 3 {
+            let through = along < 3 || n != 0 && s != 0
+            if first { box(mut out, w, x0, 0, x1, if through { hy1 } else { hy0 + t }, 255) } else { box(mut out, w, x0, if through { hy0 } else { hy1 - t }, x1, h, 255) }
+            continue
+        }
+        for (x, side) in [(x0, o), (x1 - t, e)] {
+            let (to, from) = if side == 3 { (hy0 + t, hy1 - t) } else { (hy1, hy0) }
+            if first { box(mut out, w, x, 0, x + t, to, 255) } else { box(mut out, w, x, from, x + t, h, 255) }
+        }
+    }
+}
+
+/// How many dashes, whether they're thick, and whether they go down.
+priv fn dashes(c: u32) -> Option<(u64, bool, bool)> {
+    let k = c - 0x2500
+    if k >= 4 && k <= 11 { return .Some((if k < 8 { 3 } else { 4 }, k % 2 == 1, k % 4 >= 2)) }
+    if k >= 0x4c && k <= 0x4f { return .Some((2, k % 2 == 1, k >= 0x4e)) }
+    .None
+}
+
+priv fn dash(mut out: [u8], w: u64, h: u64, n: u64, t: u64, down: bool) {
+    let long = if down { h } else { w }
+    let side = (if down { w } else { h } - t) / 2
+    for i in 0..n {
+        let from = long * i / n + long / n / 5
+        let to = long * (i + 1) / n - long / n / 5
+        if down { box(mut out, w, side, from, side + t, to, 255) } else { box(mut out, w, from, side, to, side + t, 255) }
+    }
+}
+
+/// A line that turns with a round corner.
+priv fn bend(mut out: [u8], w: u64, h: u64, t: u64, c: u32) {
+    // The one that goes right and down, seen in a mirror for the others.
+    let (mirror, flip) = (c == 0x256e || c == 0x256f, c == 0x256f || c == 0x2570)
+    let half = t.to_f64() / 2.0
+    let mx = ((w - t) / 2).to_f64() + half
+    let my = ((h - t) / 2).to_f64() + half
+    let cx = if mirror { w.to_f64() - mx } else { mx }
+    let cy = if flip { h.to_f64() - my } else { my }
+    let r = (w.to_f64() - cx).min(h.to_f64() - cy)
+    for y in 0..h {
+        for x in 0..w {
+            let px = if mirror { w - 1 - x } else { x }.to_f64() + 0.5
+            let py = if flip { h - 1 - y } else { y }.to_f64() + 0.5
+            let away = if py > cy + r { (px - cx).abs() } else if px > cx + r { (py - cy).abs() } else {
+                let (dx, dy) = (px - cx - r, py - cy - r)
+                ((dx * dx + dy * dy).sqrt() - r).abs()
+            }
+            out[y * w + x] = ((half - away + 0.5).max(0.0).min(1.0) * 255.0).round().to_u8()
+        }
+    }
+}
+
+priv fn block(mut out: [u8], w: u64, h: u64, c: u32) {
+    let k = (c - 0x2580).to_u64()
+    if k == 0 { box(mut out, w, 0, 0, w, (h + 1) / 2, 255) } else if k <= 8 { box(mut out, w, 0, h - (h * k + 4) / 8, w, h, 255) } else if k <= 15 { box(mut out, w, 0, 0, (w * (16 - k) + 4) / 8, h, 255) } else if k == 16 { box(mut out, w, w / 2, 0, w, h, 255) } else if k <= 19 { box(mut out, w, 0, 0, w, h, ((k - 16) * 64).to_u8()) } else if k == 20 { box(mut out, w, 0, 0, w, std.num.max(h / 8, 1), 255) } else if k == 21 { box(mut out, w, w - std.num.max(w / 8, 1), 0, w, h, 255) } else {
+        // Four quarters: top left 1, top right 2, bottom left 4, bottom right 8.
+        let which: [u64; 10] = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14]
+        let q = which[k - 22]
+        let (mx, my) = (w / 2, (h + 1) / 2)
+        if q & 1 != 0 { box(mut out, w, 0, 0, mx, my, 255) }
+        if q & 2 != 0 { box(mut out, w, mx, 0, w, my, 255) }
+        if q & 4 != 0 { box(mut out, w, 0, my, mx, h, 255) }
+        if q & 8 != 0 { box(mut out, w, mx, my, w, h, 255) }
+    }
+}
+
+priv fn dots(mut out: [u8], w: u64, h: u64, bits: u32) {
+    let size = std.num.max(std.num.min(w / 4, h / 8), 1)
+    let place: [(u64, u64); 8] = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
+    for i in 0..8 {
+        if bits >> i.to_u32() & 1 == 0 { continue }
+        let (x, y) = ((w * (place[i].0 * 2 + 1)) / 4 - size / 2, (h * (place[i].1 * 2 + 1)) / 8 - size / 2)
+        box(mut out, w, x, y, x + size, y + size, 255)
+    }
+}
+
+/// The pointed and round ends some prompts are made of: b0, b2 and b4, b6 are filled, b1 and b3 are lines.
+priv fn arrow(mut out: [u8], w: u64, h: u64, t: u64, c: u32) {
+    let left = c == 0xe0b2 || c == 0xe0b3 || c == 0xe0b6
+    let round = c >= 0xe0b4
+    let thin = c == 0xe0b1 || c == 0xe0b3
+    for y in 0..h {
+        for x in 0..w {
+            let hits: u64 = 0
+            for i in 0..16 {
+                let px = (if left { w - 1 - x } else { x }.to_f64() + ((i % 4).to_f64() + 0.5) / 4.0) / w.to_f64()
+                let py = ((y.to_f64() + ((i / 4).to_f64() + 0.5) / 4.0) / h.to_f64() * 2.0 - 1.0).abs()
+                let edge = if round { (1.0 - py * py).max(0.0).sqrt() } else { 1.0 - py }
+                if px <= edge && (!thin || px > edge - t.to_f64() * 1.6 / w.to_f64()) { hits += 1 }
+            }
+            out[y * w + x] = std.num.min(hits * 16, 255).to_u8()
+        }
+    }
+}

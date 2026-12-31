@@ -1,0 +1,53 @@
+/// The clipboard, links and the keyboard's privacy.
+namespace mac
+
+pub fn copy(text: str) needs { Objc, Core } {
+    let pool = Objc.pool()
+    let board = Objc.get(Objc.class(c"NSPasteboard"), Objc.sel(c"generalPasteboard"))
+    let _ = Objc.get(board, Objc.sel(c"clearContents"))
+    let (s, kind) = (given(text), given("public.utf8-plain-text"))
+    let _ = Objc.get2(board, Objc.sel(c"setString:forType:"), s, kind)
+    Core.release(s)
+    Core.release(kind)
+    Objc.drain(pool)
+}
+
+/// Copied files come as their paths, one on each line.
+pub fn pasted() -> str needs { Objc, Core } {
+    let pool = Objc.pool()
+    let board = Objc.get(Objc.class(c"NSPasteboard"), Objc.sel(c"generalPasteboard"))
+    let kind = given("public.utf8-plain-text")
+    let s = said(Objc.get1(board, Objc.sel(c"stringForType:"), kind))
+    Core.release(kind)
+    Objc.drain(pool)
+    s
+}
+
+/// Opens a link with whatever opens such links. False when it isn't one.
+pub fn open(link: str) -> bool needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let s = given(link)
+    let url = Objc.get1(Objc.class(c"NSURL"), Objc.sel(c"URLWithString:"), s)
+    Core.release(s)
+    url != 0 && Objc.is1(Objc.get(Objc.class(c"NSWorkspace"), Objc.sel(c"sharedWorkspace")), Objc.sel(c"openURL:"), url)
+}
+
+/// Keeps other apps from reading the keyboard, for as long as a password is typed.
+pub fn guard_keys(on: bool) needs { Core } { let _ = if on { Core.guard_keys() } else { Core.unguard_keys() } }
+
+/// A number the Mac keeps between runs. 0 when it was never set.
+pub fn kept(name: str) -> f64 needs { Objc, Core } {
+    let s = given(name)
+    let v = Objc.num1(defaults(), Objc.sel(c"doubleForKey:"), s)
+    Core.release(s)
+    v
+}
+
+pub fn keep(name: str, v: f64) needs { Objc, Core } {
+    let s = given(name)
+    Objc.num_for(defaults(), Objc.sel(c"setDouble:forKey:"), v, s)
+    Core.release(s)
+}
+
+priv fn defaults() -> u64 needs { Objc } { Objc.get(Objc.class(c"NSUserDefaults"), Objc.sel(c"standardUserDefaults")) }

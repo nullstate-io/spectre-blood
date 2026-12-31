@@ -1,0 +1,269 @@
+/// What the system calls: one class, made here, that is the window's view, its delegate and the target of
+/// the menus. Each of its methods is a function below, and all they do is keep a note for `Window.next`.
+namespace mac
+
+/// Where to find those functions.
+pub extern service Back {
+    @c_symbol("mac_void") fn void() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_yes") fn yes() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("mac_refuse") fn refuse() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("mac_nil") fn nil() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> u64>
+    @c_symbol("mac_mouse") fn mouse() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_menu") fn menu() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_resized") fn resized() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_focused") fn focused() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_blurred") fn blurred() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_seen") fn seen() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+    @c_symbol("mac_close") fn close() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
+    @c_symbol("mac_quit") fn quit() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("mac_typed") fn typed() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> ()>
+    @c_symbol("mac_composing") fn composing() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64) -> ()>
+    @c_symbol("mac_composed") fn composed() -> std.ffi.CFn<fn(u64, u64) -> ()>
+    @c_symbol("mac_is_composing") fn is_composing() -> std.ffi.CFn<fn(u64, u64) -> bool>
+    @c_symbol("mac_selected") fn selected() -> std.ffi.CFn<fn(u64, u64) -> Span>
+    @c_symbol("mac_marked") fn marked() -> std.ffi.CFn<fn(u64, u64) -> Span>
+    @c_symbol("mac_none") fn none() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("mac_caret") fn caret() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> Rect>
+    @c_symbol("mac_index") fn index() -> std.ffi.CFn<fn(u64, u64, f64, f64) -> u64>
+    @c_symbol("mac_drag") fn drag() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>
+    @c_symbol("mac_drop") fn drop() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
+    @c_symbol("mac_role") fn role() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("mac_words") fn words() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("mac_ready") fn ready() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
+}
+
+priv fn view_class() -> u64 needs { Objc, Back } {
+    let c = Objc.subclass(Objc.class(c"NSView"), c"SpectreView", 0)
+    for name in [c"mouseDown:", c"mouseUp:", c"mouseDragged:", c"mouseMoved:", c"rightMouseDown:", c"rightMouseUp:", c"rightMouseDragged:", c"otherMouseDown:", c"otherMouseUp:", c"otherMouseDragged:", c"scrollWheel:"] {
+        let _ = Objc.method(c, Objc.sel(name), Back.mouse().raw(), c"v@:@")
+    }
+    for name in [c"acceptsFirstResponder", c"isFlipped", c"isOpaque", c"wantsUpdateLayer", c"isAccessibilityElement"] {
+        let _ = Objc.method(c, Objc.sel(name), Back.yes().raw(), c"B@:")
+    }
+    for name in [c"updateLayer", c"doCommandBySelector:"] { let _ = Objc.method(c, Objc.sel(name), Back.void().raw(), c"v@::") }
+    let _ = Objc.method(c, Objc.sel(c"spectreMenu:"), Back.menu().raw(), c"v@:@")
+    for name in [c"windowDidResize:", c"windowDidChangeBackingProperties:", c"windowDidEnterFullScreen:", c"windowDidExitFullScreen:"] { let _ = Objc.method(c, Objc.sel(name), Back.resized().raw(), c"v@:@") }
+    let _ = Objc.method(c, Objc.sel(c"windowDidBecomeKey:"), Back.focused().raw(), c"v@:@")
+    let _ = Objc.method(c, Objc.sel(c"windowDidResignKey:"), Back.blurred().raw(), c"v@:@")
+    let _ = Objc.method(c, Objc.sel(c"windowDidChangeOcclusionState:"), Back.seen().raw(), c"v@:@")
+    let _ = Objc.method(c, Objc.sel(c"windowShouldClose:"), Back.close().raw(), c"B@:@")
+    let _ = Objc.method(c, Objc.sel(c"applicationShouldTerminate:"), Back.quit().raw(), c"Q@:@")
+
+    let _ = Objc.method(c, Objc.sel(c"insertText:replacementRange:"), Back.typed().raw(), c"v@:@{_NSRange=QQ}")
+    let _ = Objc.method(c, Objc.sel(c"setMarkedText:selectedRange:replacementRange:"), Back.composing().raw(), c"v@:@{_NSRange=QQ}{_NSRange=QQ}")
+    let _ = Objc.method(c, Objc.sel(c"unmarkText"), Back.composed().raw(), c"v@:")
+    let _ = Objc.method(c, Objc.sel(c"hasMarkedText"), Back.is_composing().raw(), c"B@:")
+    let _ = Objc.method(c, Objc.sel(c"selectedRange"), Back.selected().raw(), c"{_NSRange=QQ}@:")
+    let _ = Objc.method(c, Objc.sel(c"markedRange"), Back.marked().raw(), c"{_NSRange=QQ}@:")
+    let _ = Objc.method(c, Objc.sel(c"validAttributesForMarkedText"), Back.none().raw(), c"@@:")
+    let _ = Objc.method(c, Objc.sel(c"attributedSubstringForProposedRange:actualRange:"), Back.nil().raw(), c"@@:{_NSRange=QQ}^{_NSRange=QQ}")
+    let _ = Objc.method(c, Objc.sel(c"firstRectForCharacterRange:actualRange:"), Back.caret().raw(), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}")
+    let _ = Objc.method(c, Objc.sel(c"characterIndexForPoint:"), Back.index().raw(), c"Q@:{CGPoint=dd}")
+    let _ = Objc.adopt(c, Objc.protocol(c"NSTextInputClient"))
+
+    for name in [c"draggingEntered:", c"draggingUpdated:"] { let _ = Objc.method(c, Objc.sel(name), Back.drag().raw(), c"Q@:@") }
+    let _ = Objc.method(c, Objc.sel(c"performDragOperation:"), Back.drop().raw(), c"B@:@")
+
+    let _ = Objc.method(c, Objc.sel(c"accessibilityRole"), Back.role().raw(), c"@@:")
+    let _ = Objc.method(c, Objc.sel(c"accessibilityValue"), Back.words().raw(), c"@@:")
+    Objc.register(c)
+    c
+}
+
+priv fn note(me: u64, move e: Event) needs { Objc } {
+    let inbox = Objc.attached(me, Objc.sel(c"spectreInbox"))
+    if inbox == 0 { return }
+    let b = std.hot.box_take<Inbox>(inbox)
+    b.events.push(e)
+    std.hot.box_put(inbox, b)
+}
+
+@c_fn("mac_void") pub fn on_void(_me: u64, _sel: u64, _x: u64) {}
+@c_fn("mac_yes") pub fn on_yes(_me: u64, _sel: u64) -> bool { true }
+@c_fn("mac_refuse") pub fn on_refuse(_me: u64, _sel: u64, _x: u64) -> u64 { 0 }
+@c_fn("mac_nil") pub fn on_nil(_me: u64, _sel: u64, _a: u64, _b: u64, _c: u64) -> u64 { 0 }
+
+@c_fn("mac_mouse")
+pub fn on_mouse(me: u64, _sel: u64, e: u64) {
+    provide { Objc } {
+        let p = Objc.moved(me, Objc.sel(c"convertPoint:fromView:"), Objc.point(e, Objc.sel(c"locationInWindow")), 0)
+        let mods = mods_of(e)
+        let (x, y) = (p.x, p.y)
+        let kind = Objc.get(e, Objc.sel(c"type"))
+        let button: Button = match kind { 3 | 4 | 7 => .Right, 25 | 26 | 27 => .Middle, _ => .Left }
+        note(me, match kind {
+            1 | 3 | 25 => .Down { x, y, button, clicks: Objc.get(e, Objc.sel(c"clickCount")), mods }
+            2 | 4 | 26 => .Up { x, y, button, mods }
+            6 | 7 | 27 => .Dragged { x, y, button, mods }
+            22 => .Scrolled { x, y, lines: Objc.num(e, Objc.sel(c"scrollingDeltaY")), fine: Objc.is(e, Objc.sel(c"hasPreciseScrollingDeltas")), mods }
+            _ => .Moved { x, y, mods }
+        })
+    }
+}
+
+@c_fn("mac_menu")
+pub fn on_menu(me: u64, _sel: u64, item: u64) { provide { Objc } { note(me, .Menu(Objc.get(item, Objc.sel(c"tag")))) } }
+
+/// While the edge of a window is being dragged the system doesn't come back to `next`, so the picture is
+/// drawn again right here.
+@c_fn("mac_resized")
+pub fn on_resized(me: u64, _sel: u64, _n: u64) {
+    provide { std.Unsafe, Objc, Hooks } {
+        let inbox = Objc.attached(me, Objc.sel(c"spectreInbox"))
+        if inbox == 0 { return }
+        let (live, told) = std.hot.with_box_mut(inbox) { mut b: Inbox => {
+            b.events.push(.Resized)
+            (b.live, b.told)
+        } }
+        if Objc.is(me, Objc.sel(c"inLiveResize")) { Hooks.draw(live, told) }
+    }
+}
+
+@c_fn("mac_focused") pub fn on_focused(me: u64, _sel: u64, _n: u64) { provide { Objc } { note(me, .Focus(true)) } }
+@c_fn("mac_blurred") pub fn on_blurred(me: u64, _sel: u64, _n: u64) { provide { Objc } { note(me, .Focus(false)) } }
+/// Nothing was drawn while it was covered.
+@c_fn("mac_seen") pub fn on_seen(me: u64, _sel: u64, _n: u64) { provide { Objc } { note(me, .Resized) } }
+
+/// Closing and quitting are the app's to decide, so the system is always told no.
+@c_fn("mac_close")
+pub fn on_close(me: u64, _sel: u64, _n: u64) -> bool {
+    provide { Objc } { note(me, .Close) }
+    false
+}
+@c_fn("mac_quit")
+pub fn on_quit(me: u64, _sel: u64, _n: u64) -> u64 {
+    provide { Objc } { note(me, .Quit) }
+    0
+}
+
+// Input methods
+
+/// Plain or attributed, either way its words.
+priv fn words_of(s: u64) -> str needs { Objc, Core } {
+    if Objc.is1(s, Objc.sel(c"isKindOfClass:"), Objc.class(c"NSAttributedString")) { said(Objc.get(s, Objc.sel(c"string"))) } else { said(s) }
+}
+
+@c_fn("mac_typed")
+pub fn on_typed(me: u64, _sel: u64, text: u64, _from: u64, _len: u64) {
+    provide { Objc, Core } {
+        let t = words_of(text)
+        let inbox = Objc.attached(me, Objc.sel(c"spectreInbox"))
+        let b = std.hot.box_take<Inbox>(inbox)
+        if b.composing {
+            b.composing = false
+            b.events.push(.Composing(""))
+        }
+        if b.keying { b.typed = .Some("${b.typed ?? ""}$t") } else { b.events.push(.Typed(t)) }
+        std.hot.box_put(inbox, b)
+    }
+}
+
+@c_fn("mac_composing")
+pub fn on_composing(me: u64, _sel: u64, text: u64, _a: u64, _b: u64, _c: u64, _d: u64) {
+    provide { Objc, Core } {
+        let t = words_of(text)
+        let inbox = Objc.attached(me, Objc.sel(c"spectreInbox"))
+        let b = std.hot.box_take<Inbox>(inbox)
+        b.composing = !t.is_empty()
+        b.events.push(.Composing(t))
+        std.hot.box_put(inbox, b)
+    }
+}
+
+@c_fn("mac_composed")
+pub fn on_composed(me: u64, _sel: u64) {
+    provide { Objc } {
+        std.hot.with_box_mut(Objc.attached(me, Objc.sel(c"spectreInbox"))) { mut b: Inbox => {
+            b.composing = false
+            b.events.push(.Composing(""))
+        } }
+    }
+}
+
+priv fn composing_now(me: u64) -> bool needs { Objc } {
+    std.hot.with_box(Objc.attached(me, Objc.sel(c"spectreInbox"))) { b: Inbox => b.composing }
+}
+
+@c_fn("mac_is_composing") pub fn on_is_composing(me: u64, _sel: u64) -> bool { provide { Objc } { composing_now(me) } }
+@c_fn("mac_selected") pub fn on_selected(_me: u64, _sel: u64) -> Span { Span { from: 0, len: 0 } }
+@c_fn("mac_marked") pub fn on_marked(me: u64, _sel: u64) -> Span { provide { Objc } { if composing_now(me) { Span { from: 0, len: 1 } } else { Span { from: NOWHERE, len: 0 } } } }
+@c_fn("mac_none") pub fn on_none(_me: u64, _sel: u64) -> u64 { provide { Objc } { Objc.get(Objc.class(c"NSArray"), Objc.sel(c"array")) } }
+@c_fn("mac_index") pub fn on_index(_me: u64, _sel: u64, _x: f64, _y: f64) -> u64 { NOWHERE }
+
+@c_fn("mac_caret")
+pub fn on_caret(me: u64, _sel: u64, _a: u64, _b: u64, _c: u64) -> Rect {
+    provide { Objc } {
+        let at = std.hot.with_box(Objc.attached(me, Objc.sel(c"spectreInbox"))) { b: Inbox => b.caret }
+        // The window counts from its bottom, the view from its top.
+        let h = Objc.rect(me, Objc.sel(c"bounds")).h
+        Objc.on_screen(Objc.get(me, Objc.sel(c"window")), Objc.sel(c"convertRectToScreen:"), Rect { x: at.x, y: h - at.y - at.h, w: at.w, h: at.h })
+    }
+}
+
+// Dropped files
+
+@c_fn("mac_drag") pub fn on_drag(_me: u64, _sel: u64, _info: u64) -> u64 { 1 }
+
+@c_fn("mac_drop")
+pub fn on_drop(me: u64, _sel: u64, info: u64) -> bool {
+    provide { Objc, Core } {
+        let board = Objc.get(info, Objc.sel(c"draggingPasteboard"))
+        let kinds = Objc.get1(Objc.class(c"NSArray"), Objc.sel(c"arrayWithObject:"), Objc.class(c"NSURL"))
+        let urls = Objc.get2(board, Objc.sel(c"readObjectsForClasses:options:"), kinds, 0)
+        if urls == 0 { return false }
+        let paths: Vec<str> = []
+        for i in 0..Objc.get(urls, Objc.sel(c"count")) { paths.push(said(Objc.get(Objc.get1(urls, Objc.sel(c"objectAtIndex:"), i), Objc.sel(c"path")))) }
+        note(me, .Dropped(paths))
+    }
+    true
+}
+
+// VoiceOver
+
+@c_fn("mac_role") pub fn on_role(_me: u64, _sel: u64) -> u64 { provide { Objc, Core } { Objc.later(given("AXTextArea")) } }
+
+@c_fn("mac_words")
+pub fn on_words(me: u64, _sel: u64) -> u64 {
+    provide { std.Unsafe, Objc, Hooks } {
+        let (read, told) = std.hot.with_box(Objc.attached(me, Objc.sel(c"spectreInbox"))) { b: Inbox => (b.read, b.told) }
+        Objc.later(Hooks.read(read, told))
+    }
+}
+
+// Files
+
+/// A file, such as a shell's, that ends the sleep in `next` when it has something to read.
+@derive(Copy)
+pub struct Heard { priv file: u64 }
+
+pub fn Window.listen(w: Window, fd: i32) -> Heard needs { Core, Back } {
+    let file = Core.file(0, fd, false, Back.ready().raw(), 0)
+    let source = Core.file_source(0, file, 0)
+    Core.add_source(Core.this_loop(), source, w.mode)
+    // Also while a menu is open or an edge is dragged.
+    let always = given("kCFRunLoopCommonModes")
+    Core.add_source(Core.this_loop(), source, always)
+    Core.release(always)
+    Core.release(source)
+    Heard { file }
+}
+
+/// Each answer is good for one wake, so ask again after reading. `writable` also asks for room to write.
+pub fn Heard.again(h: Heard, writable: bool) needs { Core } { Core.hear(h.file, if writable { 3 } else { 1 }) }
+
+pub fn Heard.stop(h: Heard) needs { Core } {
+    Core.deafen(h.file)
+    Core.release(h.file)
+}
+
+/// `next` sleeps in the system's own wait, which only an event ends. So this sends one.
+@c_fn("mac_ready")
+pub fn on_ready(_file: u64, _what: u64, _info: u64) {
+    provide { Objc } {
+        let pool = Objc.pool()
+        let app = Objc.get(Objc.class(c"NSApplication"), Objc.sel(c"sharedApplication"))
+        let e = Objc.new_event(Objc.class(c"NSEvent"), Objc.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, 0, 0, 0, 0)
+        let _ = Objc.get2(app, Objc.sel(c"postEvent:atStart:"), e, 0)
+        Objc.drain(pool)
+    }
+}

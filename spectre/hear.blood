@@ -1,0 +1,405 @@
+/// What each event does.
+namespace spectre
+
+pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clock } {
+    if a.done { return }
+    match move e {
+        .Key { code, bare, text, mods, again } => a.key(code, bare, text, mods, again)
+        .Typed(t) => a.typed(t)
+        .Composing(t) => if a.here() is .Some(i) {
+            a.panes[i].composing = t
+            a.stale = true
+        }
+        .Menu(id) => if act(id) is .Some(what) { a.act(what) }
+        .Down { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
+        .Dragged { x, y, button, mods } => a.pull(x, y, button, mods)
+        .Up { x, y, mods, .. } => a.release(x, y, mods)
+        .Moved { x, y, mods } => a.hover(x, y, mods)
+        .Scrolled { x, y, lines, fine, mods } => a.wheel(x, y, lines, fine, mods)
+        .Dropped(paths) => {
+            let all = ""
+            for p in paths { all.push("${quoted(p)} ") }
+            a.typed(all)
+        }
+        .Focus(on) => {
+            a.focus = on
+            a.link = .None
+            a.stale = true
+            if a.here() is .Some(i) { a.tell_focus(i, on) }
+            a.guard()
+        }
+        .Woken => if a.grip is .Text { x, y, .. } { a.pull(x, y, .Left, mac.Mods {}) }
+        .Resized => a.stale = true
+        .Close | .Quit => a.ask_to_end(.All)
+    }
+}
+
+/// A path the way a shell wants it.
+pub fn quoted(path: str) -> str {
+    let plain = true
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if !(c >= 128 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '.' || c == '_' || c == '-') { plain = false }
+    }
+    if plain && !path.is_empty() { return path.clone() }
+    "'${path.replace("'", "'\\''")}'"
+}
+
+// Commands
+
+pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(i) = a.here() else { return }
+    let n = a.tabs.len()
+    a.stale = true
+    match what {
+        .NewTab => a.new_tab()
+        .SplitRight => a.split(true)
+        .SplitDown => a.split(false)
+        .Close => a.ask_to_end(.Pane(a.panes[i].id))
+        .Copy => if a.panes[i].term.selection() is .Some(_) { Desk.copy(a.panes[i].term.selected_text()) }
+        .CopyOutput => if a.panes[i].last_output() is .Some(s) {
+            a.panes[i].term.set_selection(s)
+            Desk.copy(a.panes[i].term.selected_text())
+        }
+        .Paste => a.paste(Desk.pasted())
+        .Clear => {
+            a.panes[i].term.clear_scrollback()
+            // The shell clears its own screen and writes its prompt again.
+            a.send(i, [12])
+        }
+        .Find => a.bar = .Find { needle: "", hits: [], at: 0 }
+        .FindNext => a.find_step(true)
+        .FindBack => a.find_step(false)
+        .LastPrompt => a.panes[i].step(true)
+        .NextPrompt => a.panes[i].step(false)
+        .Top => a.panes[i].term.scroll(.Top)
+        .Bottom => a.panes[i].term.scroll(.Bottom)
+        .Bigger => a.resize_letters(a.size + 1.0)
+        .Smaller => a.resize_letters(a.size - 1.0)
+        .Usual => a.resize_letters(USUAL)
+        .NextTab => a.go((a.at + 1) % n)
+        .BackTab => a.go((a.at + n - 1) % n)
+        .Tab(k) => { let to = if k == 9 { n - 1 } else { k - 1 }; if to < n { a.go(to) } }
+        .PaneLeft => a.walk(.Left)
+        .PaneRight => a.walk(.Right)
+        .PaneUp => a.walk(.Up)
+        .PaneDown => a.walk(.Down)
+    }
+}
+
+priv fn App.walk(mut a: App, way: Way) needs { Shells, Desk } {
+    if beside(a.places.panes, a.tabs[a.at].focus, way) is .Some(id) { a.focus_on(id) }
+}
+
+/// The window measures them and says how big a cell is now.
+priv fn App.resize_letters(mut a: App, to: f64) needs { Desk } {
+    a.size = to.max(8.0).min(32.0)
+    Desk.keep_size(a.size)
+}
+
+priv fn App.paste(mut a: App, move text: str) needs { Shells } {
+    if a.bar is .Find { needle, .. } {
+        let line = needle.clone()
+        for l in std.text.split_views(text, "\n") {
+            line.push(l)
+            break
+        }
+        a.look_for(line)
+        return
+    }
+    let .Some(i) = a.here() else { return }
+    let asks = !a.panes[i].term.modes().bracketed_paste
+    let lines: u64 = 1
+    for k in 0..text.len() { if text.byte(k) == '\n' && k + 1 < text.len() { lines += 1 } }
+    if asks && text.contains("\n") { a.bar = .Paste { text, lines } } else { a.paste_now(i, text) }
+}
+
+priv fn App.paste_now(mut a: App, i: u64, text: str) needs { Shells } {
+    a.panes[i].term.scroll(.Bottom)
+    a.panes[i].term.clear_selection()
+    let b = a.panes[i].term.encode_paste(text)
+    a.send(i, b.view_of())
+}
+
+// Finding
+
+pub fn App.look_for(mut a: App, move needle: str) {
+    let .Some(i) = a.here() else { return }
+    let hits = a.panes[i].find(needle)
+    // The newest is the likeliest.
+    let at = std.num.max(hits.len(), 1) - 1
+    if !hits.is_empty() { a.panes[i].reveal(hits[at].abs_row) }
+    a.bar = .Find { needle, hits, at }
+    a.stale = true
+}
+
+/// Older is up. Looks again first, since more may have been printed.
+priv fn App.find_step(mut a: App, down: bool) {
+    let .Some(i) = a.here() else { return }
+    let .Find { needle, hits: old, at } = a.bar else { return }
+    if old.is_empty() { return }
+    let was = old[at]
+    let word = needle.clone()
+    let hits = a.panes[i].find(word)
+    if hits.is_empty() {
+        a.bar = .Find { needle: word, hits, at: 0 }
+        return
+    }
+    let n = hits.len()
+    let k = hits.find_index({ h => h == was }) ?? n - 1
+    let to = if down { (k + 1) % n } else { (k + n - 1) % n }
+    a.panes[i].reveal(hits[to].abs_row)
+    a.bar = .Find { needle: word, hits, at: to }
+    a.stale = true
+}
+
+// The keyboard
+
+const RETURN: u16 = 36
+const ESCAPE: u16 = 53
+const DELETE: u16 = 51
+
+priv fn App.key(mut a: App, code: u16, bare: str, text: str, mods: mac.Mods, again: bool) needs { Shells, Desk, std.sys.Clock } {
+    let .Some(i) = a.here() else { return }
+    let bar = std.mem.replace(mut a.bar, Bar.Status)
+    match move bar {
+        .Status => a.key_to_shell(i, code, bare, text, mods, again)
+        .Find { needle, hits, at } => {
+            a.stale = true
+            if code == ESCAPE { return }
+            if code == RETURN || code == 76 {
+                a.bar = .Find { needle, hits, at }
+                a.find_step(mods.shift)
+            } else if code == DELETE {
+                a.look_for(if needle.is_empty() || mods.left_alt { "" } else { needle[0..std.text.prev_grapheme(needle, needle.len())].clone() })
+            } else if text.is_empty() || text.byte(0) < 32 { a.bar = .Find { needle, hits, at } } else { a.look_for("$needle$text") }
+        }
+        .Paste { text: what, lines } => {
+            a.stale = true
+            if code == RETURN { a.paste_now(i, what) } else if code != ESCAPE { a.bar = .Paste { text: what, lines } }
+        }
+        .Sure { end, running } => {
+            a.stale = true
+            if code == RETURN { a.end(end) } else if code != ESCAPE { a.bar = .Sure { end, running } }
+        }
+    }
+}
+
+priv fn App.key_to_shell(mut a: App, i: u64, code: u16, bare: str, text: str, mods: mac.Mods, again: bool) needs { Shells, Desk, std.sys.Clock } {
+    if a.panes[i].life is .Ended { .. } {
+        if code == RETURN { a.restart(i) }
+        return
+    }
+    if mods.shift && !a.panes[i].term.is_alt_screen() {
+        let to: Option<vt.ScrollTarget> = match code { 116 => .Some(.PageUp), 121 => .Some(.PageDown), 115 => .Some(.Top), 119 => .Some(.Bottom), _ => .None }
+        if to is .Some(t) {
+            a.panes[i].term.scroll(t)
+            a.stale = true
+            return
+        }
+    }
+    let .Some(k) = stroke(code, bare, text, mods, again) else { return }
+    let b = a.panes[i].term.encode_key(k, .Left)
+    if b.len() == 0 { return }
+    a.touch(i)
+    a.send(i, b.view_of())
+}
+
+/// Typing goes back to the newest line and lets go of what was selected.
+priv fn App.touch(mut a: App, i: u64) {
+    if a.panes[i].term.viewport_offset() > 0 || a.panes[i].term.selection() is .Some(_) { a.stale = true }
+    a.panes[i].term.scroll(.Bottom)
+    a.panes[i].term.clear_selection()
+}
+
+/// Text that didn't come from single keys.
+priv fn App.typed(mut a: App, move t: str) needs { Shells } {
+    let .Some(i) = a.here() else { return }
+    a.panes[i].composing = ""
+    a.stale = true
+    if a.bar is .Find { needle, .. } {
+        a.look_for("$needle$t")
+        return
+    }
+    if !(a.bar is .Status) { return }
+    a.touch(i)
+    a.send(i, std.bytes.of_str(t))
+}
+
+/// Another shell in the place of one that ended.
+priv fn App.restart(mut a: App, i: u64) needs { Shells, Desk, std.sys.Clock } {
+    let old = a.panes[i].id
+    let .Some(new) = a.new_pane() else { return }
+    let t = a.tabs[a.at].tree.clone()
+    a.tabs[a.at] = Tab { tree: t.split(old, true, new), focus: new }
+    a.drop_pane(old)
+}
+
+// The pointer
+
+priv fn App.pane_at(a: App, x: f64, y: f64) -> Option<(u64, Area)> {
+    for (id, area) in a.places.panes { if area.has(x, y) { return .Some((id, area)) } }
+    .None
+}
+
+/// The cell under a point, or the closest one. Row and column on show.
+priv fn App.cell_at(a: App, i: u64, x: f64, y: f64) -> (u64, u64) {
+    let .Some(g) = a.grid_of(a.panes[i].id) else { return (0, 0) }
+    (near(y, g.y, a.frame.cell_h, std.num.min(g.rows, a.panes[i].term.rows())), near(x, g.x, a.frame.cell_w, std.num.min(g.cols, a.panes[i].term.cols())))
+}
+
+priv fn near(v: f64, from: u64, size: u64, n: u64) -> u64 { std.num.min(((v - from.to_f64()) / size.to_f64()).max(0.0).to_u64(), n - 1) }
+
+/// How far a point is above (-1) or below (1) the text.
+pub fn App.outside(a: App, id: u64, y: f64) -> i64 {
+    let .Some(g) = a.grid_of(id) else { return 0 }
+    if y * a.frame.scale < g.y.to_f64() { -1 } else if y * a.frame.scale >= (g.y + g.rows * a.frame.cell_h).to_f64() { 1 } else { 0 }
+}
+
+/// Tells the program in a pane about the pointer. False when it doesn't want to know, or when shift says
+/// that it's not for the program.
+priv fn App.tell(mut a: App, i: u64, x: f64, y: f64, button: vt.MouseButton, action: vt.MouseAction, mods: mac.Mods) -> bool needs { Shells } {
+    if mods.shift || a.panes[i].term.modes().mouse_tracking is .None { return false }
+    let (row, col) = a.cell_at(i, x, y)
+    let .Some(g) = a.grid_of(a.panes[i].id) else { return false }
+    let e = vt.MouseEvent {
+        button, action, col, row
+        mods: vt.KeyMods { ctrl: mods.ctrl, alt: mods.left_alt || mods.right_alt }
+        px_x: (x - g.x.to_f64()).max(0.0).to_u32(), px_y: (y - g.y.to_f64()).max(0.0).to_u32()
+    }
+    let b = a.panes[i].term.encode_mouse(e)
+    a.send(i, b.view_of())
+    true
+}
+
+priv fn App.press(mut a: App, px_: f64, py: f64, button: mac.Button, clicks: u64, mods: mac.Mods) needs { Shells, Desk, std.sys.Clock } {
+    let (x, y) = (px_ * a.frame.scale, py * a.frame.scale)
+    a.stale = true
+    if a.places.strip.has(x, y) {
+        for k in 0..a.places.tabs.len() {
+            if !a.places.tabs[k].has(x, y) { continue }
+            if k == a.tabs.len() { a.new_tab() } else if button is .Middle { a.ask_to_end(.Pane(a.tabs[k].focus)) } else { a.go(k) }
+            return
+        }
+        if clicks == 2 { Desk.zoom() } else { Desk.drag() }
+        return
+    }
+    for s in a.places.seams {
+        if s.is_near(x, y) {
+            a.grip = .Seam(s)
+            return
+        }
+    }
+    let .Some((id, _)) = a.pane_at(x, y) else { return }
+    a.focus_on(id)
+    let .Some(i) = a.pane_index(id) else { return }
+    let .Some(g) = a.grid_of(id) else { return }
+    let (row, col) = a.cell_at(i, x, y)
+    if mods.cmd {
+        if a.panes[i].link(row, col) is .Some(l) { Desk.open(l.1) }
+        return
+    }
+    if x < g.x.to_f64() {
+        if a.panes[i].output(a.panes[i].top() + row) is .Some(s) { a.panes[i].term.set_selection(s) }
+        return
+    }
+    let b: vt.MouseButton = match button { .Left => .Left, .Right => .Right, .Middle => .Middle }
+    if a.tell(i, x, y, b, .Press, mods) {
+        a.grip = .Program { pane: id, button: b }
+        return
+    }
+    if !(button is .Left) { return }
+    let spot = vt.AbsPoint.new(a.panes[i].top() + row, col)
+    if mods.shift && a.panes[i].term.selection() is .Some(s) {
+        a.grip = .Text { pane: id, start: Piece { from: s.anchor, to: s.anchor }, by: .Cell, x: px_, y: py }
+        a.pull(px_, py, .Left, mods)
+        return
+    }
+    a.panes[i].term.clear_selection()
+    let (start, by) = if clicks % 3 == 2 { (a.panes[i].word(row, col), By.Word) } else if clicks % 3 == 0 { (a.panes[i].line(row), By.Line) } else { (Piece { from: spot, to: spot }, By.Cell) }
+    a.grip = .Text { pane: id, start, by, x: px_, y: py }
+    if !(by is .Cell) { a.panes[i].term.set_selection(vt.Selection { anchor: start.from, focus: start.to, kind: .Char }) }
+}
+
+priv fn App.pull(mut a: App, px_: f64, py: f64, _button: mac.Button, mods: mac.Mods) needs { Shells } {
+    let (x, y) = (px_ * a.frame.scale, py * a.frame.scale)
+    match a.grip {
+        .Nothing => ()
+        .Program { pane, button } => if a.pane_index(pane) is .Some(i) { let _ = a.tell(i, x, y, button, .Move, mods) }
+        .Seam(s) => {
+            let to = if s.across { (x - s.within.x.to_f64()) / s.within.w.to_f64() } else { (y - s.within.y.to_f64()) / s.within.h.to_f64() }
+            let t = a.tabs[a.at].tree.clone()
+            a.tabs[a.at].tree = t.pulled(s.n, to)
+            a.place()
+        }
+        .Text { pane, start, by, .. } => {
+            let .Some(i) = a.pane_index(pane) else { return }
+            a.grip = .Text { pane, start, by, x: px_, y: py }
+            a.panes[i].term.scroll(.Delta(-a.outside(pane, py)))
+            let (row, col) = a.cell_at(i, x, y)
+            let spot = vt.AbsPoint.new(a.panes[i].top() + row, col)
+            let here = match by { .Cell => Piece { from: spot, to: spot }, .Word => a.panes[i].word(row, col), .Line => a.panes[i].line(row) }
+            // A click that trembles selects nothing.
+            if by is .Cell && spot == start.from && a.panes[i].term.selection() is .None { return }
+            let before = comes_before(here.from, start.from)
+            a.panes[i].term.set_selection(vt.Selection { anchor: if before { start.to } else { start.from }, focus: if before { here.from } else { here.to }, kind: .Char })
+            a.stale = true
+        }
+    }
+}
+
+priv fn comes_before(a: vt.AbsPoint, b: vt.AbsPoint) -> bool { a.abs_row < b.abs_row || a.abs_row == b.abs_row && a.col < b.col }
+
+priv fn App.release(mut a: App, px_: f64, py: f64, mods: mac.Mods) needs { Shells } {
+    if a.grip is .Program { pane, button } { if a.pane_index(pane) is .Some(i) { let _ = a.tell(i, px_ * a.frame.scale, py * a.frame.scale, button, .Release, mods) } }
+    a.grip = .Nothing
+}
+
+priv fn App.hover(mut a: App, px_: f64, py: f64, mods: mac.Mods) needs { Shells, Desk } {
+    let (x, y) = (px_ * a.frame.scale, py * a.frame.scale)
+    let link: Option<Link> = .None
+    let p: mac.Pointer = .Arrow
+    for s in a.places.seams { if s.is_near(x, y) { p = if s.across { .Across } else { .Down } } }
+    if p is .Arrow && a.pane_at(x, y) is .Some((id, _)) {
+        if a.pane_index(id) is .Some(i) && a.grid_of(id) is .Some(g) {
+            let (row, col) = a.cell_at(i, x, y)
+            if x >= g.x.to_f64() { p = .Text } else if a.panes[i].output(a.panes[i].top() + row) is .Some(_) { p = .Hand }
+            if mods.cmd && a.panes[i].link(row, col) is .Some(l) {
+                link = .Some(Link { pane: id, piece: l.0, goes: l.1 })
+                p = .Hand
+            } else if a.focus && a.panes[i].term.modes().mouse_tracking is .Any { let _ = a.tell(i, x, y, .None, .Move, mods) }
+        }
+    }
+    if link is .Some(_) || a.link is .Some(_) { a.stale = true }
+    a.link = link
+    // The system puts its own pointer back at the window's edges, so this is said every time.
+    a.pointer = p
+    Desk.pointer(p)
+}
+
+priv fn App.wheel(mut a: App, px_: f64, py: f64, lines: f64, fine: bool, mods: mac.Mods) needs { Shells } {
+    let (x, y) = (px_ * a.frame.scale, py * a.frame.scale)
+    let .Some((id, _)) = a.pane_at(x, y) else { return }
+    let .Some(i) = a.pane_index(id) else { return }
+    // A trackpad counts points; a wheel counts lines, and three at a time feels right.
+    let sum = a.panes[i].scrolled + if fine { lines * a.frame.scale / a.frame.cell_h.to_f64() } else { lines * 3.0 }
+    let whole = sum.trunc()
+    a.panes[i].scrolled = sum - whole
+    let n = whole.to_i64()
+    if n == 0 { return }
+    let m = a.panes[i].term.modes()
+    let button: vt.MouseButton = if n > 0 { .WheelUp } else { .WheelDown }
+    let times = std.num.min(n.unsigned_abs(), 20)
+    if !mods.shift && !(m.mouse_tracking is .None) {
+        for _ in 0..times { let _ = a.tell(i, x, y, button, .Press, mods) }
+        return
+    }
+    if m.screen is .Alternate {
+        // Programs such as `less` hear arrow keys, which `vt` sends three at a time.
+        let b = a.panes[i].term.encode_mouse(vt.MouseEvent { button, col: 0, row: 0 })
+        for _ in 0..(times + 2) / 3 { a.send(i, b.view_of()) }
+        return
+    }
+    a.panes[i].term.scroll(.Delta(n))
+    a.stale = true
+}
