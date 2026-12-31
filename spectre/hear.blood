@@ -29,7 +29,9 @@ pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clo
             a.stale = true
             a.tell_focus()
             a.guard()
+            if on { a.ask_daily() }
         }
+        .Fetched { code, from, body } => a.fetched(code, from, body)
         .Woken => if a.grip is .Text { x, y, pane, .. } && a.outside(pane, y) != 0 { a.pull(x, y, .Left, mac.Mods {}) }
         .Resized => a.stale = true
         .Close | .Quit => a.ask_to_end(.All)
@@ -108,6 +110,8 @@ pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
         .Bottom => a.panes[i].term.scroll(.Bottom)
         .Bigger => a.resize_letters(a.size + 1.0)
         .Wear(n) => a.wear(n)
+        .Update => a.update()
+        .Daily => a.toggle_daily()
         .Smaller => a.resize_letters(a.size - 1.0)
         .Usual => a.resize_letters(USUAL)
         .NextTab => a.go((a.at + 1) % n)
@@ -121,7 +125,7 @@ pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
 }
 
 /// A question is open.
-pub fn App.asks(a: App) -> bool { a.bar is .Paste { .. } | .Sure { .. } }
+pub fn App.asks(a: App) -> bool { a.bar is .Paste { .. } | .Sure { .. } | .Update }
 
 priv fn App.walk(mut a: App, way: Way) needs { Shells, Desk } {
     if beside(a.places.panes, a.tabs[a.at].focus, way) is .Some(id) { a.focus_on(id) }
@@ -219,6 +223,10 @@ priv fn App.key(mut a: App, code: u16, bare: str, text: str, mods: mac.Mods, aga
         .Sure { end, running } => {
             a.stale = true
             if code == RETURN { a.end(end) } else if code != ESCAPE { a.bar = .Sure { end, running } }
+        }
+        .Update => {
+            a.stale = true
+            if code == RETURN || code == ESCAPE { a.answer_update(code == RETURN) } else { a.bar = .Update }
         }
     }
 }
@@ -331,6 +339,10 @@ priv fn App.press(mut a: App, px_: f64, py: f64, button: mac.Button, clicks: u64
             return
         }
     }
+    if a.on_flag(x, y) {
+        a.bar = .Update
+        return
+    }
     let .Some((id, _)) = a.pane_at(x, y) else { return }
     a.focus_on(id)
     let .Some(i) = a.pane_index(id) else { return }
@@ -407,6 +419,7 @@ priv fn App.hover(mut a: App, px_: f64, py: f64, mods: mac.Mods, moved: bool) ne
     let link: Option<Link> = .None
     let p: mac.Pointer = .Arrow
     for s in a.places.seams { if s.is_near(x, y) { p = if s.across { .Across } else { .Down } } }
+    if a.on_flag(x, y) { p = .Hand }
     if p is .Arrow && a.pane_at(x, y) is .Some((id, _)) {
         if a.pane_index(id) is .Some(i) && a.grid_of(id) is .Some(g) {
             let (row, col) = a.cell_at(i, x, y)

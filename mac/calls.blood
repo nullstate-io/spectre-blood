@@ -36,6 +36,7 @@ pub extern service Objc {
     fn get2(me: u64, sel: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
     fn get3(me: u64, sel: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
     fn get4(me: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn get5(me: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 = "objc_msgSend"
     fn small(me: u64, sel: u64) -> u16 = "objc_msgSend"
     fn is(me: u64, sel: u64) -> bool = "objc_msgSend"
     fn is1(me: u64, sel: u64, a: u64) -> bool = "objc_msgSend"
@@ -64,6 +65,8 @@ pub extern service Core {
     fn text(a: u64, bytes: [u8], encoding: u32, bom: bool) -> u64 = "CFStringCreateWithBytes"
     fn length(s: u64) -> i64 = "CFStringGetLength"
     fn bytes(s: u64, from: i64, len: i64, encoding: u32, lost: u8, bom: bool, mut into: [u8], @ptr mut used: [i64]) -> i64 = "CFStringGetBytes"
+    fn data_length(d: u64) -> i64 = "CFDataGetLength"
+    fn data(d: u64, from: i64, len: i64, @ptr mut into: [u8]) = "CFDataGetBytes"
     fn number(a: u64, kind: i64, @ptr v: [i64]) -> u64 = "CFNumberCreate"
     /// Two tables of the system's that tell a dictionary to keep what's put in it.
     @c_symbol("kCFTypeDictionaryKeyCallBacks") fn keep_keys() -> std.ffi.Ptr<()>
@@ -115,6 +118,10 @@ pub extern service Core {
     fn open(path: std.ffi.CStr, how: i32) -> i32 = "open"
     fn onto(fd: i32, to: i32) -> i32 = "dup2"
     fn shut(fd: i32) -> i32 = "close"
+
+    fn rule(words: u64, flags: u32, @ptr mut into: [u64]) -> i32 = "SecRequirementCreateWithString"
+    fn code_at(url: u64, flags: u32, @ptr mut into: [u64]) -> i32 = "SecStaticCodeCreateWithPath"
+    fn is_valid(code: u64, how: u32, rule: u64, wrong: u64) -> i32 = "SecStaticCodeCheckValidityWithErrors"
 
     fn guard_keys() -> i32 = "EnableSecureEventInput"
     fn unguard_keys() -> i32 = "DisableSecureEventInput"

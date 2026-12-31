@@ -11,6 +11,8 @@ pub enum Bar {
     Paste { text: str, lines: u64 }
     /// Ending this would stop `running` commands.
     Sure { end: End, running: u64 }
+    /// About a newer version: whatever `fresh` says.
+    Update
 }
 
 @derive(Copy, Eq, Show)
@@ -19,6 +21,8 @@ pub enum End {
     /// The tab with this pane, and all in it.
     Tab(u64)
     All
+    /// All, and the app opens again.
+    Restart
 }
 
 /// What the pointer has hold of.
@@ -59,6 +63,11 @@ pub struct App {
     pub focus: bool = true
     /// The person asked the Mac for less motion.
     pub calm: bool = false
+    pub fresh: Fresh = .Nothing
+    /// Looks for a newer version once a day.
+    pub daily: bool = false
+    /// When to look next, in seconds of the wall clock.
+    pub ask_at: i64 = 0
     /// When a key was last pressed.
     pub keyed: u64 = 0
     /// Under the pointer, while ⌘ is held.
@@ -162,7 +171,7 @@ pub fn App.new_pane(mut a: App) -> u64 needs { Shells, std.sys.Clock } {
     p.host = a.host.clone()
     if started is .None {
         p.life = .Ended { status: .None }
-        p.term.feed(std.bytes.of_str("Spectre couldn't start your shell.\r\n"))
+        p.term.feed(std.bytes.of_str("Spectre Terminal couldn't start your shell.\r\n"))
     }
     a.panes.push(p)
     id
@@ -270,7 +279,7 @@ priv fn App.tab_with(a: App, id: u64) -> Vec<u64> {
 }
 
 pub fn App.ask_to_end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
-    let ids: Vec<u64> = match end { .Pane(id) => [id], .Tab(id) => a.tab_with(id), .All => { let all: Vec<u64> = []; for p in a.panes { all.push(p.id) }; all } }
+    let ids: Vec<u64> = match end { .Pane(id) => [id], .Tab(id) => a.tab_with(id), .All | .Restart => { let all: Vec<u64> = []; for p in a.panes { all.push(p.id) }; all } }
     let running = a.running(ids)
     if running == 0 { a.end(end) } else {
         a.bar = .Sure { end, running }
@@ -280,10 +289,15 @@ pub fn App.ask_to_end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock 
 
 pub fn App.end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
     a.bar = .Status
+    if end is .Restart && !Desk.open_again() {
+        a.fresh = .Failed("It's in place, but the Mac didn't open it. Quit and open it yourself.")
+        a.stale = true
+        return
+    }
     match end {
         .Pane(id) => a.drop_pane(id)
         .Tab(id) => for one in a.tab_with(id) { a.drop_pane(one) }
-        .All => {
+        .All | .Restart => {
             for p in a.panes { if p.life is .Running {
                 Shells.hang_up(p.shell)
                 a.leaving.push(p.shell)

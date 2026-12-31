@@ -29,6 +29,12 @@ priv struct Book {
     named: str = ""
     calls: u64 = 0
     dropped: u64 = 0
+    /// What the app asked the web for, and what it tried to install.
+    web: str = ""
+    /// Why it can't be replaced, and why installing goes wrong.
+    stuck: str = ""
+    broken: str = ""
+    opens: bool = true
     guarded: bool = false
 }
 
@@ -103,6 +109,19 @@ priv layer Desk.Fake(book: u64): Desk {
     fn keep_size(_size: f64) {}
     fn keep_look(_n: u64) {}
     fn drop_letters() { std.hot.with_box_mut(book) { mut b: Book => b.dropped += 1 } }
+    fn why_not() -> Option<str> { reason(book, false) }
+    fn ask_version() { note(book, .Web("ask ")) }
+    fn get_version(version: str) { note(book, .Web("get $version ")) }
+    fn install(version: str, zip: [u8]) -> Option<str> {
+        note(book, .Web("install $version of ${zip.len()} "))
+        reason(book, true)
+    }
+    fn open_again() -> bool {
+        note(book, .Web("open "))
+        std.hot.with_box(book) { b: Book => b.opens }
+    }
+    fn keep_asked(_at: i64) { note(book, .Web("kept ")) }
+    fn keep_daily(on: bool) { note(book, .Web(if on { "daily " } else { "never " })) }
 }
 
 priv fn is_buried(book: u64, s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.buried[s.raw] } }
@@ -115,11 +134,24 @@ priv fn board(book: u64) -> str {
     std.hot.with_box(book) { b: Book => b.board.clone() }
 }
 
-priv enum Note { Copied(str), Opened(str), Named(str) }
+priv fn reason(book: u64, late: bool) -> Option<str> {
+    let why = std.hot.with_box(book) { b: Book => if late { b.broken.clone() } else { b.stuck.clone() } }
+    if why.is_empty() { .None } else { .Some(why) }
+}
+
+/// What was asked of the web since the last time.
+priv fn web(book: u64) -> str {
+    let b = std.hot.box_take<Book>(book)
+    let t = std.mem.replace(mut b.web, "")
+    std.hot.box_put(book, b)
+    t.trim_end()
+}
+
+priv enum Note { Copied(str), Opened(str), Named(str), Web(str) }
 
 priv fn note(book: u64, move n: Note) {
     let b = std.hot.box_take<Book>(book)
-    match move n { .Copied(t) => b.copied = t, .Opened(t) => b.opened = t, .Named(t) => b.named = t }
+    match move n { .Copied(t) => b.copied = t, .Opened(t) => b.opened = t, .Named(t) => b.named = t, .Web(t) => b.web.push(t) }
     std.hot.box_put(book, b)
 }
 
@@ -881,5 +913,151 @@ test "a pane whose shell is over asks it nothing, whatever it left on" {
         a.hear(.Focus(true))
         a.act(.NewTab)
         assert a.panes.len() == 2
+    }
+}
+
+const RELEASED: str = "https://github.com/nullstate-io/spectre-blood/releases/tag/v"
+
+/// The web's answer to what was asked last.
+priv fn answer(code: u64, version: str) -> mac.Event { .Fetched { code, from: "$RELEASED$version", body: [1, 2, 3] } }
+
+/// An app in which a command runs, that looks every day.
+priv fn daily(book: u64) -> App needs { Shells, Desk, std.sys.Clock } {
+    let a = App.new("/home", 13.0)
+    ready(mut a)
+    a.daily = true
+    a.hear_shells()
+    a
+}
+
+test "a newer version is a quiet word, and nothing happens until it's asked for" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = daily(book)
+        a.hear(.Focus(true))
+        std.test.assert_eq_str("asks", web(book), "ask")
+        // Not twice while it waits.
+        a.hear(.Focus(true))
+        assert web(book).is_empty()
+        a.hear(answer(200, "999.0.0"))
+        std.test.assert_eq_str("keeps when", web(book), "kept")
+        // Typing is still typing.
+        assert a.bar is .Status && a.chip() == "999.0.0 IS OUT"
+        a.hear(key(0, "x"))
+        a.hear(key(ENTER, "\r"))
+        std.test.assert_eq_str("typed", got(book, 0), "x\r")
+        assert web(book).is_empty()
+        // A click on the word asks, Return says yes.
+        let y = (a.places.status.y + 4).to_f64() / a.frame.scale
+        a.hear(.Down { x: 20.0, y, button: .Left, clicks: 1, mods: mac.Mods {} })
+        assert a.bar is .Update && web(book).is_empty()
+        a.hear(key(ENTER, "\r"))
+        std.test.assert_eq_str("gets", web(book), "get 999.0.0")
+        assert a.bar is .Status && a.chip() == "GETTING 999.0.0"
+        a.hear(answer(200, ""))
+        std.test.assert_eq_str("installs", web(book), "install 999.0.0 of 3")
+        assert a.bar is .Status && a.chip() == "999.0.0 IS READY" && !a.done
+        assert got(book, 0).is_empty()
+    }
+}
+
+test "restarting for a new version asks about what still runs" {
+    let book = std.hot.box_new(Book { busy: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = daily(book)
+        a.fresh = .Ready { version: "999.0.0", hush: false }
+        a.act(.Update)
+        assert a.bar is .Update && web(book).is_empty()
+        a.hear(key(ENTER, "\r"))
+        assert a.bar is .Sure { end: .Restart, running: 1 } && !a.done && web(book).is_empty()
+        // Staying leaves everything as it is and the word goes away.
+        a.hear(key(ESC, ""))
+        assert a.bar is .Status && !a.done && a.chip().is_empty() && a.fresh is .Ready { .. }
+        // It isn't fetched again: it's there.
+        a.ask_at = 0
+        a.hear(.Focus(true))
+        assert web(book).is_empty()
+        // The Mac won't open it: then this one doesn't end either.
+        std.hot.with_box_mut(book) { mut b: Book => b.opens = false }
+        a.end(.Restart)
+        assert !a.done && a.fresh is .Failed(_) && a.tabs.len() == 1
+        std.hot.with_box_mut(book) { mut b: Book => b.opens = true }
+        let _ = web(book)
+        a.end(.Restart)
+        std.test.assert_eq_str("opens", web(book), "open")
+        assert a.done
+    }
+}
+
+test "looking by hand always gets an answer, looking daily only when there's news" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        for (code, version, hand) in [(200u64, VERSION, true), (200, VERSION, false), (0, "", true), (0, "", false), (404, "9.9.9", true), (200, "../../x", true), (200, "0.0.1", true)] {
+            let a = daily(book)
+            if hand { a.act(.Update) } else { a.ask_daily() }
+            std.test.assert_eq_str("asks", web(book).replace(" kept", ""), "ask")
+            assert !hand || a.bar is .Update && a.fresh is .Asking
+            a.hear(answer(code, version))
+            let good = code == 200 && version_of(version) is .Some(_)
+            assert if !hand { a.fresh is .Nothing } else if good { a.fresh is .Newest } else { a.fresh is .Failed(_) }
+            assert a.chip().is_empty() == !(a.fresh is .Failed(_))
+            std.test.assert_eq_str("keeps when it was told", web(book), if good { "kept" } else { "" })
+            // Nobody answered: not again at once, but not only tomorrow.
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            assert a.ask_at == now + if good { DAY } else { HOUR }
+            a.hear(key(ESC, ""))
+            assert a.bar is .Status && a.fresh is .Nothing
+        }
+    }
+}
+
+test "who said never isn't asked for, and a copy that can't be replaced says why" {
+    let book = std.hot.box_new(Book { stuck: "No." })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = daily(book)
+        a.hear(.Focus(true))
+        assert web(book).is_empty() && a.fresh is .Nothing
+        a.act(.Update)
+        assert web(book).is_empty() && a.fresh is .Failed("No.")
+        a.hear(key(ESC, ""))
+        std.hot.with_box_mut(book) { mut b: Book => b.stuck = "" }
+        a.act(.Daily)
+        std.test.assert_eq_str("never", web(book), "never")
+        a.hear(.Focus(true))
+        assert web(book).is_empty()
+        a.ask_at = 0
+        a.act(.Daily)
+        std.test.assert_eq_str("daily", web(book), "daily ask")
+    }
+}
+
+test "a version that isn't right is thrown away and says so" {
+    let book = std.hot.box_new(Book { broken: "Not ours." })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        for code in [200u64, 404, 0] {
+            let a = daily(book)
+            a.fresh = .Getting("999.0.0")
+            a.hear(answer(code, ""))
+            assert a.fresh is .Failed(_) && a.chip() == "NOT UPDATED" && !a.done
+            assert web(book).contains("install") == (code == 200)
+            // Nothing reaches the shell while its question is open.
+            a.bar = .Update
+            a.hear(.Typed("oops"))
+            a.act(.Paste)
+            a.hear(key(0, "x"))
+            assert got(book, 0).is_empty() && a.bar is .Update
+            a.hear(key(ENTER, "\r"))
+            std.test.assert_eq_str("tries again", web(book), "ask")
+            assert a.bar is .Update && a.fresh is .Asking
+        }
+        // An answer nobody waits for changes nothing.
+        let a = daily(book)
+        a.hear(answer(200, "999.0.0"))
+        assert a.fresh is .Nothing && web(book).is_empty()
     }
 }

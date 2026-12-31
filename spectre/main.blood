@@ -1,7 +1,7 @@
-/// Spectre, a terminal: one window, one place that sleeps, and a turn for each thing that happens.
+/// Spectre Terminal: one window, one place that sleeps, and a turn for each thing that happens.
 namespace spectre
 
-pub const VERSION: str = "2.1.0"
+pub const VERSION: str = "2.2.0"
 
 /// All there is. It's kept where the system's callbacks can reach it too.
 pub struct Whole { app: App, press: Press, pub window: mac.Window, drawn: u64 = 0, size: f64, quiet: bool }
@@ -15,7 +15,7 @@ pub extern service Drawn {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, Drawn } {
         let .Some(whole) = begin(false) else {
-            std.sys.Stdio.eprintln("Spectre: this Mac has neither Berkeley Mono nor Menlo.")
+            std.sys.Stdio.eprintln("$NAME: this Mac has neither Berkeley Mono nor Menlo.")
             return 1
         }
         while go_on(whole) {}
@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
 pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, Drawn, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let size = mac.kept("size")
     if size < 8.0 { size = USUAL }
-    let window = mac.Window.open("Spectre", 900.0, 565.0, menu_bar(), mac.Hooked { draw: Drawn.draw(), read: Drawn.read(), free: Drawn.free() }, quiet)
+    let window = mac.Window.open(NAME, 900.0, 565.0, menu_bar(), mac.Hooked { draw: Drawn.draw(), read: Drawn.read(), free: Drawn.free() }, quiet)
     let (_, _, scale) = window.size()
     let .Some(press) = Press.open(size, scale) else { return .None }
     let app = App.new(std.sys.Env.var("HOME") ?? "/", size)
@@ -38,6 +38,10 @@ pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, p
     app.focus = quiet
     app.calm = mac.is_calm()
     app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    // A rehearsal doesn't go online unless it's told to.
+    app.daily = !quiet && mac.kept("never asks") == 0.0
+    app.ask_at = mac.kept("asked").to_i64() + DAY
+    window.tick(id_of(.Daily), app.daily)
     let whole = std.hot.box_new(Whole { app, press, window, size, quiet })
     window.tell(whole)
     turn(whole, .None)
@@ -55,17 +59,24 @@ pub fn go_on(whole: u64) -> bool needs { mac.Objc, mac.Core, mac.Back, pty.PtySy
 
 priv fn menu_bar() -> Vec<mac.Menu> {
     let id: u64 = 0
-    let bar: Vec<mac.Menu> = [mac.Menu { title: "Spectre", items: [
-        mac.Item { title: "About Spectre", system: .Some(c"orderFrontStandardAboutPanel:") }, mac.Item { title: "" }
-        mac.Item { title: "Hide Spectre", key: "h", system: .Some(c"hide:") }
-        mac.Item { title: "Hide Others", key: "h", mods: mac.Mods { cmd: true, left_alt: true }, system: .Some(c"hideOtherApplications:") }, mac.Item { title: "" }
-        mac.Item { title: "Quit Spectre", key: "q", system: .Some(c"terminate:") }
-    ] }]
+    let bar: Vec<mac.Menu> = []
     for m in menus() {
         let items: Vec<mac.Item> = []
+        let ours = m.title == NAME
+        if ours {
+            items.push(mac.Item { title: "About $NAME", system: .Some(c"orderFrontStandardAboutPanel:") })
+            items.push(mac.Item { title: "" })
+        }
         for l in m.lines {
             id += 1
             items.push(mac.Item { title: l.name.clone(), key: l.key.clone(), mods: l.mods, id })
+        }
+        if ours {
+            items.push(mac.Item { title: "" })
+            items.push(mac.Item { title: "Hide $NAME", key: "h", system: .Some(c"hide:") })
+            items.push(mac.Item { title: "Hide Others", key: "h", mods: mac.Mods { cmd: true, left_alt: true }, system: .Some(c"hideOtherApplications:") })
+            items.push(mac.Item { title: "" })
+            items.push(mac.Item { title: "Quit $NAME", key: "q", system: .Some(c"terminate:") })
         }
         if m.title == "Window" {
             items.push(mac.Item { title: "" })

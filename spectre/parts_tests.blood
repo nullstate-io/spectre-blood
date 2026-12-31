@@ -253,3 +253,79 @@ test "a person who has to decide sees what there is" {
     assert cut_middle("start ${"x".repeat(80)} end", 40).starts_with("start") && cut_middle("start ${"x".repeat(80)} end", 40).ends_with("end")
     assert std.text.str_width(cut_middle("${"x".repeat(80)}", 40)) <= 40
 }
+
+test "a version is three numbers, and newer means newer" {
+    for bad in ["", "1", "1.2", "1.2.3.4", "1.2.x", "01.2.3", "1.2.3-beta", " 1.2.3", "1..3", "1.2.3/../..", "1.2.9999999", "-1.2.3"] { assert version_of(bad) is .None && !is_newer(bad, "0.0.0") }
+    assert is_newer("2.2.0", "2.1.9") && is_newer("2.10.0", "2.9.9") && is_newer("3.0.0", "2.99.99") && is_newer("2.2.1", "2.2.0")
+    assert !is_newer("2.2.0", "2.2.0") && !is_newer("2.1.9", "2.2.0") && !is_newer("1.99.99", "2.0.0")
+    assert version_of(VERSION) is .Some(_)
+    let at = version_at("https://github.com/nullstate-io/spectre-blood/releases/tag/v2.3.4")
+    assert at == .Some("2.3.4")
+    for bad in ["https://github.com/nullstate-io/spectre-blood/releases", "https://example.com/releases/tag/v2.3.4", "http://github.com/a/b/releases/tag/v2.3.4", "https://github.com/a/b/releases/tag/v2.3.4?x", ""] { assert version_at(bad) is .None }
+}
+
+priv struct Item { name: str, mode: u64 = 0o100644, body: str = "", flags: u64 = 0, size: Option<u64> = .None, sum: Option<u64> = .None }
+
+priv fn low(mut out: Vec<u8>, v: u64, n: u64) { for i in 0..n { out.push((v >> (i * 8) & 255).to_u8()) } }
+
+/// A zip, made the way zips are made.
+priv fn zipped(items: [Item]) -> Vec<u8> {
+    let (out, list): (Vec<u8>, Vec<u8>) = ([], [])
+    for i in items {
+        let at = out.len()
+        let raw = std.bytes.of_str(i.body)
+        let way: u64 = if raw.len() > 20 { 8 } else { 0 }
+        let small: Vec<u8> = []
+        if way == 8 {
+            // A zlib stream is the same with two bytes before it and four behind.
+            let z = std.compress.deflate.deflate_zlib_level(raw, 9)
+            small.push_bytes(z[2..z.len() - 4])
+        } else { small.push_bytes(raw) }
+        let (sum, size) = (i.sum ?? std.hash.crc32(raw).to_u64(), i.size ?? raw.len())
+        low(mut out, 0x04034b50, 4)
+        for (v, n) in [(20u64, 2u64), (i.flags, 2), (way, 2), (0, 4), (sum, 4), (small.len(), 4), (size, 4), (i.name.len(), 2), (3, 2)] { low(mut out, v, n) }
+        out.push_bytes(std.bytes.of_str(i.name))
+        out.push_bytes([9, 9, 9])
+        out.push_bytes(small)
+        low(mut list, 0x02014b50, 4)
+        for (v, n) in [(0x314u64, 2u64), (20, 2), (i.flags, 2), (way, 2), (0, 4), (sum, 4), (small.len(), 4), (size, 4), (i.name.len(), 2), (0, 2), (0, 2), (0, 2), (0, 2), (i.mode << 16, 4), (at, 4)] { low(mut list, v, n) }
+        list.push_bytes(std.bytes.of_str(i.name))
+    }
+    let at = out.len()
+    out.push_bytes(list)
+    low(mut out, 0x06054b50, 4)
+    for (v, n) in [(0u64, 2u64), (0, 2), (items.len(), 2), (items.len(), 2), (list.len(), 4), (at, 4), (0, 2)] { low(mut out, v, n) }
+    out
+}
+
+test "an app comes out of its zip as it went in" {
+    let long = "all of this is said again. ".repeat(400)
+    let z = zipped([Item { name: "S T.app/", mode: 0o40755 }, Item { name: "S T.app/Contents/Info.plist", body: "short" }, Item { name: "S T.app/Contents/MacOS/s", mode: 0o100755, body: long.clone() }, Item { name: "S T.app/Contents/none" }])
+    let all = unpack(z) ?? []
+    assert all.len() == 3 && all[0].path == "Contents/Info.plist" && !all[0].runs && all[1].runs
+    assert (std.bytes.to_str(all[1].body) ?? "") == long && all[2].body.is_empty()
+}
+
+test "a zip that would write elsewhere, or isn't what it says, is refused" {
+    for name in ["S.app/../x", "../S.app/x", "/S.app/x", "S.app//x", "S.app/./x", "S.app", "x", "S.app/a\\b", "S.app/a\nb", "S.app/Contents/../../x"] { assert unpack(zipped([Item { name: name.clone(), body: "b" }])) is .None }
+    assert unpack(zipped([Item { name: "S.app/l", mode: 0o120777, body: "/etc" }])) is .None
+    assert unpack(zipped([Item { name: "S.app/l", flags: 1, body: "b" }])) is .None
+    assert unpack(zipped([Item { name: "S.app/l", sum: .Some(7), body: "b" }])) is .None
+    assert unpack(zipped([Item { name: "S.app/l", size: .Some(9), body: "b" }])) is .None
+    assert unpack(zipped([Item { name: "S.app/l", size: .Some(0xffffffff), body: "b" }])) is .None
+    // More than it says: a small file that would fill the disk.
+    assert unpack(zipped([Item { name: "S.app/l", size: .Some(30), body: "a".repeat(100000) }])) is .None
+    assert unpack(zipped([Item { name: "S.app/a", body: "b" }, Item { name: "T.app/a", body: "b" }])) is .None
+    assert unpack(zipped([])) is .None && unpack([]) is .None
+}
+
+test "no zip, however broken, does more than be refused" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let good = zipped([Item { name: "S.app/Contents/a", body: "again and again and again and again" }, Item { name: "S.app/b", body: "b" }])
+    for _ in 0..300 {
+        let z = good.clone()
+        for _k in 0..1 + r.below(4) { let i = r.below(z.len()); z[i] = r.below(256).to_u8() }
+        if r.below(3) == 0 { z.truncate(r.below(z.len())) }
+        if unpack(z) is .Some(all) { for f in all { assert !f.path.contains("..") && !f.path.starts_with("/") } }
+    }
+}

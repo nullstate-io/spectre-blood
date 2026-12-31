@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0 (2026-12-31)
+
+- It's called Spectre Terminal now. What it remembers and what you allowed it stay as they were.
+- It updates itself, when you say so. Once a day it asks GitHub whether there's a newer version and puts a
+  small word at the bottom left if there is. Click it, press Return, and the new version is put in place while
+  your shells go on. It opens the next time, or at once if you choose to restart.
+- Only a version that Apple notarized and we signed is ever put in place, and never an older one.
+- The Spectre Terminal menu has Check for Updates…, and Check Every Day to turn the daily look off.
+
 ## 2.1.0 (2026-12-31)
 
 - A second look, Blood: View, Blood Look. It's remembered.

@@ -19,9 +19,20 @@ pub service Desk {
     fn keep_look(n: u64)
     /// Drops letters an input method isn't done with.
     fn drop_letters()
+    /// Why this copy can't be replaced by a newer one.
+    fn why_not() -> Option<str>
+    /// Both are answered by an event.
+    fn ask_version()
+    fn get_version(version: str)
+    /// Puts it where this app is. Says why when that didn't work.
+    fn install(version: str, zip: [u8]) -> Option<str>
+    /// Opens the app that's in place now, beside this one.
+    fn open_again() -> bool
+    fn keep_asked(at: i64)
+    fn keep_daily(on: bool)
 }
 
-pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
+pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core, std.sys.Fs } {
     fn copy(text: str) { mac.copy(text) }
     fn pasted() -> str { mac.pasted() }
     fn open(link: str) { let _ = mac.open(link) }
@@ -35,4 +46,15 @@ pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
     fn keep_size(size: f64) { mac.keep("size", size) }
     fn keep_look(n: u64) { mac.keep("look", n.to_f64()) }
     fn drop_letters() { w.drop_letters() }
+    fn why_not() -> Option<str> { why_not() }
+    fn ask_version() { let _ = w.fetch(latest(), true, 0, NAME) }
+    fn get_version(version: str) { let _ = w.fetch(zip_of(version), false, MOST_BYTES, NAME) }
+    fn install(version: str, zip: [u8]) -> Option<str> { install(mac.home(), version, zip, OURS) }
+    fn open_again() -> bool { mac.open_again(mac.home()) }
+    fn keep_asked(at: i64) { mac.keep("asked", at.to_f64()) }
+    fn keep_daily(on: bool) {
+        // What was never set reads as 0, and that's yes.
+        mac.keep("never asks", if on { 0.0 } else { 1.0 })
+        w.tick(id_of(.Daily), on)
+    }
 }

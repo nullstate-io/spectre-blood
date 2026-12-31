@@ -1,0 +1,75 @@
+/// Reads the zip that a new version comes in. It's from outside, so every number in it is doubted, and
+/// one that doesn't add up refuses all of it.
+namespace spectre
+
+/// A file of the app and its place in it, as in `Contents/Info.plist`.
+pub struct Packed { pub path: str, pub runs: bool, pub body: Vec<u8> }
+
+/// What all the files may come to, and how many there may be. The app is about a megabyte in ten files.
+const WHOLE: u64 = 64 << 20
+const PIECES: u64 = 1000
+
+/// A number of `n` bytes, the smallest first.
+priv fn number_at(z: [u8], at: u64, n: u64) -> Option<u64> {
+    if at + n > z.len() { return .None }
+    let v: u64 = 0
+    for i in 0..n { v = v | z[at + i].to_u64() << (i * 8) }
+    .Some(v)
+}
+
+/// The files of the one app that's in it. None when anything is odd.
+pub fn unpack(z: [u8]) -> Option<Vec<Packed>> {
+    // The list of what's in it stands at the end, behind it a comment of up to 65535 bytes.
+    if z.len() < 22 { return .None }
+    let end = z.len() - 22
+    while number_at(z, end, 4)? != 0x06054b50 {
+        if end == 0 || z.len() - end > 22 + 65535 { return .None }
+        end -= 1
+    }
+    let count = number_at(z, end + 10, 2)?
+    let at = number_at(z, end + 16, 4)?
+    if count > PIECES { return .None }
+    let out: Vec<Packed> = []
+    let app = ""
+    let left = WHOLE
+    for _ in 0..count {
+        if number_at(z, at, 4)? != 0x02014b50 { return .None }
+        let (flags, way, sum) = (number_at(z, at + 8, 2)?, number_at(z, at + 10, 2)?, number_at(z, at + 16, 4)?)
+        let (small, size) = (number_at(z, at + 20, 4)?, number_at(z, at + 24, 4)?)
+        let (name_len, extra, note) = (number_at(z, at + 28, 2)?, number_at(z, at + 30, 2)?, number_at(z, at + 32, 2)?)
+        let (mode, from) = (number_at(z, at + 40, 2)?, number_at(z, at + 42, 4)?)
+        if at + 46 + name_len > z.len() { return .None }
+        let .Ok(name) = try std.bytes.to_str(z[at + 46..at + 46 + name_len]) else { return .None }
+        at += 46 + name_len + extra + note
+        // Locked, or a link that could lead out of the app.
+        if flags & 1 != 0 || mode & 0xf000 == 0xa000 { return .None }
+        let (top, path) = place_in(name)?
+        if app.is_empty() { app = top } else if app != top { return .None }
+        if name.ends_with("/") { continue }
+        if path.is_empty() || size > left { return .None }
+        left -= size
+        if number_at(z, from, 4)? != 0x04034b50 { return .None }
+        let start = from + 30 + number_at(z, from + 26, 2)? + number_at(z, from + 28, 2)?
+        if start + small > z.len() { return .None }
+        let raw = z[start..start + small]
+        let body: Vec<u8> = match way {
+            0 => { let b: Vec<u8> = []; b.push_bytes(raw); b }
+            8 => (try std.compress.deflate.inflate_raw(raw, size)).ok() ?? []
+            _ => return .None
+        }
+        if body.len() != size || std.hash.crc32(body).to_u64() != sum { return .None }
+        out.push(Packed { path, runs: mode & 0o100 != 0, body })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The app a name belongs to and the rest of the way. None for one that leads elsewhere.
+priv fn place_in(name: str) -> Option<(str, str)> {
+    for i in 0..name.len() { if name.byte(i) < 32 || name.byte(i) == 127 || name.byte(i) == '\\' { return .None } }
+    let bare = if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() }
+    for part in std.text.split_views(bare, "/") { if part.is_empty() || part == "." || part == ".." { return .None } }
+    let cut = std.text.find(bare, "/") ?? bare.len()
+    let top = bare[0..cut].clone()
+    if !top.ends_with(".app") { return .None }
+    .Some((top, if cut < bare.len() { bare[cut + 1..].clone() } else { "" }))
+}

@@ -1,0 +1,191 @@
+/// Newer versions of the app itself: hearing of one, getting it and putting it in place. Nothing is
+/// installed that Apple hasn't notarized or that we haven't signed, wherever it came from.
+namespace spectre
+
+/// What's known about a newer version.
+pub enum Fresh {
+    Nothing
+    Asking
+    /// Asked, and this is it.
+    Newest
+    /// There is one.
+    Out(str)
+    Getting(str)
+    /// It's where this one was, and opens next time. `hush` when the person has heard that.
+    Ready { version: str, hush: bool }
+    Failed(str)
+}
+
+pub const NAME: str = "Spectre Terminal"
+const SOURCE: str = "https://github.com/nullstate-io/spectre-blood/releases"
+/// Signed by us for release outside the store, for this very app, and notarized: in Apple's words.
+const OURS: str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"2HP93BR222\" and identifier \"com.nullstate.spectre\" and notarized"
+/// The most that's taken in. The whole app is about half a megabyte.
+const MOST_BYTES: u64 = 32 << 20
+const DAY: i64 = 86400
+const HOUR: i64 = 3600
+
+/// The three numbers of a version. None for anything else, so nothing but digits and dots gets further.
+pub fn version_of(s: str) -> Option<(u64, u64, u64)> {
+    let n: Vec<u64> = []
+    for part in std.text.split_views(s, ".") {
+        if part.is_empty() || part.len() > 6 || part.len() > 1 && part.byte(0) == '0' { return .None }
+        let v: u64 = 0
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if c < '0' || c > '9' { return .None }
+            v = v * 10 + (c - '0').to_u64()
+        }
+        n.push(v)
+    }
+    if n.len() == 3 { .Some((n[0], n[1], n[2])) } else { .None }
+}
+
+pub fn is_newer(a: str, than: str) -> bool {
+    let (.Some(x), .Some(y)) = (version_of(a), version_of(than)) else { return false }
+    x.0 > y.0 || x.0 == y.0 && (x.1 > y.1 || x.1 == y.1 && x.2 > y.2)
+}
+
+/// GitHub sends whoever asks for the latest release on to that release, and the end of its address is the
+/// version.
+pub fn version_at(link: str) -> Option<str> {
+    let mark = "/releases/tag/v"
+    if !link.starts_with("https://github.com/") { return .None }
+    let .Ok(i) = try std.text.find(link, mark) else { return .None }
+    let v = link[i + mark.len()..].clone()
+    if version_of(v) is .Some(_) { .Some(v) } else { .None }
+}
+
+// Asking
+
+/// Once a day at most, and only when the person is here: when the app opens or comes to the front.
+pub fn App.ask_daily(mut a: App) needs { Desk, std.sys.Clock } {
+    if !a.daily || !(a.fresh is .Nothing | .Newest) || a.bar is .Update { return }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    // A clock that was set back would otherwise keep it from asking for years.
+    if now < a.ask_at && a.ask_at <= now + DAY || Desk.why_not() is .Some(_) { return }
+    a.ask()
+}
+
+priv fn App.ask(mut a: App) needs { Desk, std.sys.Clock } {
+    // If nobody answers, as without a network, an hour is soon enough.
+    a.ask_at = std.sys.Clock.wall().ns / 1_000_000_000 + HOUR
+    a.fresh = if Desk.why_not() is .Some(why) { Fresh.Failed(why) } else {
+        Desk.ask_version()
+        .Asking
+    }
+    a.stale = true
+}
+
+/// The menu: asks now, and the line at the bottom says what comes of it.
+pub fn App.update(mut a: App) needs { Desk, std.sys.Clock } {
+    if !(a.fresh is .Asking | .Getting(_) | .Ready { .. }) { a.ask() }
+    a.bar = .Update
+    a.stale = true
+}
+
+pub fn App.toggle_daily(mut a: App) needs { Desk, std.sys.Clock } {
+    a.daily = !a.daily
+    Desk.keep_daily(a.daily)
+    a.ask_daily()
+}
+
+/// What the web said. It's asked one thing at a time, so what was asked last is what this answers.
+pub fn App.fetched(mut a: App, code: u64, from: str, body: [u8]) needs { Desk, std.sys.Clock } {
+    let open = a.bar is .Update
+    match std.mem.replace(mut a.fresh, Fresh.Nothing) {
+        .Asking => {
+            if code == 200 && version_at(from) is .Some(v) {
+                let now = std.sys.Clock.wall().ns / 1_000_000_000
+                a.ask_at = now + DAY
+                Desk.keep_asked(now)
+                a.fresh = if is_newer(v, VERSION) { Fresh.Out(v) } else if open { .Newest } else { .Nothing }
+            } else if open { a.fresh = .Failed("GitHub didn't answer. Is this Mac online?") }
+        }
+        .Getting(v) => a.fresh = if code != 200 { Fresh.Failed("The download didn't come through.") } else if Desk.install(v, body) is .Some(why) { .Failed(why) } else { .Ready { version: v, hush: false } }
+        other => a.fresh = other
+    }
+    a.stale = true
+}
+
+/// Return and Escape while the line at the bottom is about this.
+pub fn App.answer_update(mut a: App, yes: bool) needs { Shells, Desk, std.sys.Clock } {
+    match std.mem.replace(mut a.fresh, Fresh.Nothing) {
+        .Out(v) => if yes {
+            Desk.get_version(v)
+            a.fresh = .Getting(v)
+        }
+        .Ready { version, .. } => {
+            a.fresh = .Ready { version, hush: true }
+            if yes { a.ask_to_end(.Restart) }
+        }
+        .Failed(_) => if yes { a.update() }
+        .Newest | .Nothing => ()
+        // Still going on, seen or not.
+        other => {
+            a.fresh = other
+            if yes { a.bar = .Update }
+        }
+    }
+}
+
+/// The word at the bottom left while nothing else is there. A click on it opens the question.
+pub fn App.flag(a: App) -> str {
+    match a.fresh {
+        .Out(v) => "$v IS OUT"
+        .Getting(v) => "GETTING $v"
+        .Ready { version, hush } => if hush { "" } else { "$version IS READY" }
+        .Failed(_) => "NOT UPDATED"
+        _ => ""
+    }
+}
+
+/// What the filled word at the bottom left says while there's no question.
+pub fn App.chip(a: App) -> str { if a.guards() { "PASSWORD" } else { a.flag() } }
+
+/// Whether a point is on that word when it's about a newer version.
+pub fn App.on_flag(a: App, x: f64, y: f64) -> bool {
+    if !(a.bar is .Status) || a.guards() || a.link is .Some(_) || a.flag().is_empty() { return false }
+    let .Some(i) = a.here() else { return false }
+    let wide = a.flag().len() * a.frame.label + px(12.0, a.frame.scale) * 2
+    a.panes[i].life is .Running && a.places.status.has(x, y) && x < wide.to_f64()
+}
+
+// Getting it
+
+priv fn latest() -> str { "$SOURCE/latest" }
+priv fn zip_of(version: str) -> str { "$SOURCE/download/v$version/Spectre-Terminal-$version.zip" }
+
+/// Why this copy can't be replaced by a newer one, in words for the person. None when it can.
+pub fn why_not() -> Option<str> needs { mac.Objc, mac.Core } {
+    let app = mac.home()
+    if app.is_empty() { return .Some("This copy isn't an app, so there's nothing to replace.") }
+    // Where the Mac runs an app from that was opened right in the downloads.
+    if app.contains("/AppTranslocation/") { return .Some("Move $NAME to Applications first.") }
+    .None
+}
+
+/// Unpacks a version, sees that it's ours and whole, and lets it trade places with this app in one step.
+/// The app that's running goes on as it is. Says why when it didn't work, and then nothing has changed.
+pub fn install(app: str, version: str, zip: [u8], rule: str) -> Option<str> needs { mac.Objc, mac.Core, std.sys.Fs } {
+    let .Some(files) = unpack(zip) else { return .Some("What came isn't an app.") }
+    let .Some(spare) = mac.spare_folder(app) else { return .Some("This Mac doesn't let you change $app.") }
+    defer { let _ = try std.sys.Fs.remove_tree(spare) }
+    let new = "$spare/new.app"
+    let written = try {
+        for f in files {
+            let to = "$new/${f.path}"
+            std.sys.Fs.make_dir_all(std.path.parent(to) ?? new)?
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, if f.runs { 0o755 } else { 0o644 })?
+            let put = try std.sys.Fs.write_all(fd, f.body)
+            std.sys.Fs.close(fd)?
+            put?
+        }
+    }
+    if written is .Err(_) { return .Some("There's no room for it on this Mac.") }
+    if !mac.is_signed(new, rule) { return .Some("What came isn't signed by us, so it was thrown away.") }
+    // An old version is signed by us too.
+    if mac.paper(new, "CFBundleShortVersionString") != version { return .Some("What came isn't $version, so it was thrown away.") }
+    if (try std.sys.Fs.exchange(new, app)) is .Err(_) { return .Some("This Mac doesn't let you change $app.") }
+    .None
+}

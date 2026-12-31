@@ -29,6 +29,8 @@ pub extern service Back {
     @c_symbol("mac_drop") fn drop() -> std.ffi.CFn<fn(u64, u64, u64) -> bool>
     @c_symbol("mac_role") fn role() -> std.ffi.CFn<fn(u64, u64) -> u64>
     @c_symbol("mac_words") fn words() -> std.ffi.CFn<fn(u64, u64) -> u64>
+    @c_symbol("mac_came") fn came() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> ()>
+    @c_symbol("mac_over") fn over() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> ()>
     @c_symbol("mac_ready") fn ready() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>
 }
 
@@ -63,6 +65,9 @@ priv fn view_class() -> u64 needs { Objc, Back } {
 
     for name in [c"draggingEntered:", c"draggingUpdated:"] { let _ = Objc.method(c, Objc.sel(name), Back.drag().raw(), c"Q@:@") }
     let _ = Objc.method(c, Objc.sel(c"performDragOperation:"), Back.drop().raw(), c"B@:@")
+
+    let _ = Objc.method(c, Objc.sel(c"URLSession:dataTask:didReceiveData:"), Back.came().raw(), c"v@:@@@")
+    let _ = Objc.method(c, Objc.sel(c"URLSession:task:didCompleteWithError:"), Back.over().raw(), c"v@:@@@")
 
     let _ = Objc.method(c, Objc.sel(c"accessibilityRole"), Back.role().raw(), c"@@:")
     let _ = Objc.method(c, Objc.sel(c"accessibilityValue"), Back.words().raw(), c"@@:")

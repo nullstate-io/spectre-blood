@@ -54,3 +54,20 @@ pub fn Window.read_aloud(w: Window) -> str needs { Objc, Core } {
     Objc.drain(pool)
     t
 }
+
+/// Picks a line of the menu bar by its name. Says whether it was checked before; None when there's none.
+pub fn Window.play_menu(w: Window, title: str) -> Option<bool> needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let s = given(title)
+    defer Core.release(s)
+    let bar = Objc.get(w.app, Objc.sel(c"mainMenu"))
+    for i in 0..Objc.get(bar, Objc.sel(c"numberOfItems")) {
+        let list = Objc.get(Objc.get1(bar, Objc.sel(c"itemAtIndex:"), i), Objc.sel(c"submenu"))
+        let it = Objc.get1(list, Objc.sel(c"itemWithTitle:"), s)
+        if it == 0 { continue }
+        let _ = Objc.get1(list, Objc.sel(c"performActionForItemAtIndex:"), Objc.get1(list, Objc.sel(c"indexOfItem:"), it))
+        return .Some(Objc.get(it, Objc.sel(c"state")) == 1)
+    }
+    .None
+}

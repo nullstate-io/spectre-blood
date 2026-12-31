@@ -1,7 +1,7 @@
-/// Spectre, a terminal.
+/// Spectre Terminal.
 Package {
     name: "spectre"
-    version: "2.1.0"
+    version: "2.2.0"
     entry: "spectre.main"
     caps: [.Fs, .Env, .Stdio, .Clock]
     ffi: Ffi { symbols: ["spectre_draw", "spectre_read", "spectre_free"] }

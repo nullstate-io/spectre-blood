@@ -1,4 +1,4 @@
-/// Makes `build/Spectre.app` out of the program, its papers and an icon it draws, and writes down what
+/// Makes `build/Spectre Terminal.app` out of the program, its papers and an icon it draws, and writes down what
 /// Apple's own tools need to sign it and send it in.
 namespace spectre.pack
 
@@ -11,7 +11,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     0
 }
 
-const APP: str = "build/Spectre.app/Contents"
+const APP: str = "build/Spectre Terminal.app/Contents"
 
 priv fn pack() needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$APP/MacOS")?
@@ -45,7 +45,7 @@ pub fn may() -> str {
 /// The app the way Xcode would have archived it, so Xcode's own sign-in can sign it for release.
 priv fn archive() -> str {
     let out = HEAD.clone()
-    out.push("<key>ArchiveVersion</key><integer>2</integer><key>CreationDate</key><date>2026-12-31T00:00:00Z</date><key>Name</key><string>Spectre</string><key>SchemeName</key><string>Spectre</string>\n<key>ApplicationProperties</key><dict><key>ApplicationPath</key><string>Applications/Spectre.app</string><key>Architectures</key><array><string>arm64</string></array>")
+    out.push("<key>ArchiveVersion</key><integer>2</integer><key>CreationDate</key><date>2026-12-31T00:00:00Z</date><key>Name</key><string>Spectre</string><key>SchemeName</key><string>Spectre</string>\n<key>ApplicationProperties</key><dict><key>ApplicationPath</key><string>Applications/Spectre Terminal.app</string><key>Architectures</key><array><string>arm64</string></array>")
     for (k, v) in [("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleShortVersionString", spectre.VERSION), ("CFBundleVersion", spectre.VERSION), ("SigningIdentity", "Apple Development"), ("Team", TEAM)] { out.push("<key>$k</key><string>$v</string>") }
     out.push("</dict>\n")
     out.push(TAIL)
@@ -62,7 +62,7 @@ priv fn release(way: str) -> str {
 
 pub fn papers() -> str {
     let facts: [(str, str); 13] = [
-        ("CFBundleName", "Spectre"), ("CFBundleDisplayName", "Spectre"), ("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleExecutable", "spectre")
+        ("CFBundleName", spectre.NAME), ("CFBundleDisplayName", spectre.NAME), ("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleExecutable", "spectre")
         ("CFBundlePackageType", "APPL"), ("CFBundleIconFile", "Spectre"), ("CFBundleShortVersionString", spectre.VERSION), ("CFBundleVersion", spectre.VERSION), ("LSMinimumSystemVersion", "15.0")
         ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSApplicationCategoryType", "public.app-category.developer-tools"), ("NSHumanReadableCopyright", "© 2026 Ian Miles Cheong")
     ]
@@ -70,13 +70,13 @@ pub fn papers() -> str {
     for (k, v) in facts { out.push("<key>$k</key><string>$v</string>\n") }
     out.push("<key>NSHighResolutionCapable</key><true/>\n<key>NSSupportsAutomaticTermination</key><false/>\n")
     // What programs run in here ask for is asked in our name, so the question says why.
-    for (k, v) in [("Desktop", "the Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads")] { out.push("<key>NS${k}FolderUsageDescription</key><string>A command you ran in Spectre wants to look in $v.</string>\n") }
+    for (k, v) in [("Desktop", "the Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads")] { out.push("<key>NS${k}FolderUsageDescription</key><string>A command you ran in Spectre Terminal wants to look in $v.</string>\n") }
     let asks: [(str, str); 13] = [
         ("AppleEvents", "control another app"), ("BluetoothAlways", "use Bluetooth"), ("Calendars", "use your calendars"), ("Camera", "use the camera")
         ("Contacts", "use your contacts"), ("LocalNetwork", "reach your local network"), ("Location", "know where you are"), ("Microphone", "use the microphone")
         ("Motion", "use motion data"), ("PhotoLibrary", "use your photos"), ("Reminders", "use your reminders"), ("SpeechRecognition", "recognize speech"), ("SystemAdministration", "administer this Mac")
     ]
-    for (k, v) in asks { out.push("<key>NS${k}UsageDescription</key><string>A command you ran in Spectre wants to $v.</string>\n") }
+    for (k, v) in asks { out.push("<key>NS${k}UsageDescription</key><string>A command you ran in Spectre Terminal wants to $v.</string>\n") }
     // The allocator keeps one pool instead of one for each core, and little to spare.
     out.push("<key>LSEnvironment</key><dict><key>MallocMaxMagazines</key><string>1</string><key>MallocSpaceEfficient</key><string>1</string></dict>\n")
     out.push(TAIL)

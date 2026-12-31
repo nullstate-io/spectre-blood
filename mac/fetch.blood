@@ -1,0 +1,148 @@
+/// Getting something from the web, and what it takes to put a new version of the app in place of this one.
+namespace mac
+
+/// How strictly a signature is read: every kind of processor, all code inside, nothing that a signature doesn't cover, no links out of it.
+const STRICT: u32 = 1 | (1 << 3) | (1 << 4) | (1 << 7) | (1 << 9)
+
+/// Asks for a page, or with `head` only where it is and whether it's there. The answer is an event. Nothing
+/// is kept and nothing is told but the name of the app. One at a time. False when it isn't an address.
+pub fn Window.fetch(w: Window, link: str, head: bool, most: u64, name: str) -> bool needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let s = given(link)
+    let url = Objc.get1(Objc.class(c"NSURL"), Objc.sel(c"URLWithString:"), s)
+    Core.release(s)
+    if url == 0 { return false }
+    std.hot.with_box_mut(w.inbox) { mut b: Inbox => {
+        b.coming.clear()
+        b.most = most
+    } }
+    let ask = Objc.get1(Objc.class(c"NSMutableURLRequest"), Objc.sel(c"requestWithURL:"), url)
+    if head { say_to(ask, c"setHTTPMethod:", "HEAD") }
+    for (k, v) in [("User-Agent", name.clone()), ("Accept-Language", "en"), ("Accept", "*/*")] {
+        let (key, value) = (given(k), given(v))
+        let _ = Objc.get2(ask, Objc.sel(c"setValue:forHTTPHeaderField:"), value, key)
+        Core.release(key)
+        Core.release(value)
+    }
+    // No cookies, no cache, nothing on the disk.
+    let how = Objc.get(Objc.class(c"NSURLSessionConfiguration"), Objc.sel(c"ephemeralSessionConfiguration"))
+    let _ = Objc.with_num(how, Objc.sel(c"setTimeoutIntervalForRequest:"), 30.0)
+    let _ = Objc.with_num(how, Objc.sel(c"setTimeoutIntervalForResource:"), 600.0)
+    let main = Objc.get(Objc.class(c"NSOperationQueue"), Objc.sel(c"mainQueue"))
+    let session = Objc.get3(Objc.class(c"NSURLSession"), Objc.sel(c"sessionWithConfiguration:delegate:delegateQueue:"), how, w.view, main)
+    let _ = Objc.get(Objc.get1(session, Objc.sel(c"dataTaskWithRequest:"), ask), Objc.sel(c"resume"))
+    // It lets go of the window when this one is over.
+    let _ = Objc.get(session, Objc.sel(c"finishTasksAndInvalidate"))
+    true
+}
+
+priv fn say_to(o: u64, sel: std.ffi.CStr, words: str) needs { Objc, Core } {
+    let s = given(words)
+    let _ = Objc.get1(o, Objc.sel(sel), s)
+    Core.release(s)
+}
+
+@c_fn("mac_came")
+pub fn on_came(me: u64, _sel: u64, _session: u64, task: u64, data: u64) {
+    provide { Objc, Core } {
+        let n = Core.data_length(data).to_u64()
+        let b: Vec<u8> = Vec.filled<u8>(n, 0)
+        Core.data(data, 0, n.to_i64(), mut b)
+        let fits = std.hot.with_box_mut(Objc.attached(me, Objc.sel(c"spectreInbox"))) { mut i: Inbox => {
+            let fits = i.coming.len() + b.len() <= i.most
+            if fits { i.coming.push_bytes(b) }
+            fits
+        } }
+        if !fits { let _ = Objc.get(task, Objc.sel(c"cancel")) }
+    }
+}
+
+@c_fn("mac_over")
+pub fn on_over(me: u64, _sel: u64, _session: u64, task: u64, wrong: u64) {
+    provide { Objc, Core } {
+        let answer = Objc.get(task, Objc.sel(c"response"))
+        let web = answer != 0 && Objc.is1(answer, Objc.sel(c"isKindOfClass:"), Objc.class(c"NSHTTPURLResponse"))
+        let code = if wrong == 0 && web { Objc.get(answer, Objc.sel(c"statusCode")) } else { 0 }
+        let from = if answer == 0 { "" } else { said(Objc.get(Objc.get(answer, Objc.sel(c"URL")), Objc.sel(c"absoluteString"))) }
+        let inbox = Objc.attached(me, Objc.sel(c"spectreInbox"))
+        let b = std.hot.box_take<Inbox>(inbox)
+        let body = std.mem.take(mut b.coming)
+        b.events.push(.Fetched { code, from, body })
+        std.hot.box_put(inbox, b)
+    }
+    on_ready(0, 0, 0)
+}
+
+/// Where this app is. Empty when it's a bare program.
+pub fn home() -> str needs { Objc, Core } {
+    let pool = Objc.pool()
+    let at = said(Objc.get(Objc.get(Objc.class(c"NSBundle"), Objc.sel(c"mainBundle")), Objc.sel(c"bundlePath")))
+    Objc.drain(pool)
+    if at.ends_with(".app") { at } else { "" }
+}
+
+/// A new empty folder on the same disk as `path`, which is what trading places with it takes. Whoever asks
+/// for it removes it.
+pub fn spare_folder(path: str) -> Option<str> needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let files = Objc.get(Objc.class(c"NSFileManager"), Objc.sel(c"defaultManager"))
+    // NSItemReplacementDirectory, of this user.
+    let at = Objc.get5(files, Objc.sel(c"URLForDirectory:inDomain:appropriateForURL:create:error:"), 99, 1, file_url(path), 1, 0)
+    if at == 0 { .None } else { .Some(said(Objc.get(at, Objc.sel(c"path")))) }
+}
+
+priv fn file_url(path: str) -> u64 needs { Objc, Core } {
+    let s = given(path)
+    let url = Objc.get1(Objc.class(c"NSURL"), Objc.sel(c"fileURLWithPath:"), s)
+    Core.release(s)
+    url
+}
+
+/// Whether an app is whole, and signed the way `rule` says, in Apple's own words for such rules.
+pub fn is_signed(path: str, rule: str) -> bool needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let words = given(rule)
+    let (code, need): ([u64; 1], [u64; 1]) = ([0], [0])
+    let ok = Core.rule(words, 0, mut need) == 0 && Core.code_at(file_url(path), 0, mut code) == 0 && need[0] != 0 && Core.is_valid(code[0], STRICT, need[0], 0) == 0
+    Core.release(words)
+    if code[0] != 0 { Core.release(code[0]) }
+    if need[0] != 0 { Core.release(need[0]) }
+    ok
+}
+
+/// One of the words in an app's papers, as they are on the disk now.
+pub fn paper(app: str, key: str) -> str needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let all = Objc.get2(Objc.class(c"NSDictionary"), Objc.sel(c"dictionaryWithContentsOfURL:error:"), file_url("$app/Contents/Info.plist"), 0)
+    if all == 0 { return "" }
+    let k = given(key)
+    let v = Objc.get1(all, Objc.sel(c"objectForKey:"), k)
+    Core.release(k)
+    if v != 0 && Objc.is1(v, Objc.sel(c"isKindOfClass:"), Objc.class(c"NSString")) { said(v) } else { "" }
+}
+
+/// Opens an app once more, also when it's open already. False when the Mac won't.
+pub fn open_again(app: str) -> bool needs { Objc, Core } {
+    let pool = Objc.pool()
+    defer Objc.drain(pool)
+    let all = Objc.get(Objc.class(c"NSDictionary"), Objc.sel(c"dictionary"))
+    // The one call that has asked the Mac by the time it returns; this app is about to end.
+    Objc.get4(Objc.get(Objc.class(c"NSWorkspace"), Objc.sel(c"sharedWorkspace")), Objc.sel(c"launchApplicationAtURL:options:configuration:error:"), file_url(app), 0x80000, all, 0) != 0
+}
+
+/// Puts a check mark beside a line of the menu bar, or takes it away.
+pub fn Window.tick(w: Window, id: u64, on: bool) needs { Objc } {
+    let bar = Objc.get(w.app, Objc.sel(c"mainMenu"))
+    for i in 0..Objc.get(bar, Objc.sel(c"numberOfItems")) {
+        let list = Objc.get(Objc.get1(bar, Objc.sel(c"itemAtIndex:"), i), Objc.sel(c"submenu"))
+        let it = Objc.get1(list, Objc.sel(c"itemWithTag:"), id)
+        if it != 0 {
+            let _ = Objc.get1(it, Objc.sel(c"setState:"), if on { 1 } else { 0 })
+            return
+        }
+    }
+}

@@ -269,11 +269,19 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
                 let short = if folder == a.home { "~" } else if folder.starts_with("${a.home}/") { "~${folder[a.home.len()..]}" } else { folder }
                 let up = a.panes[i].term.viewport_offset()
                 let (said, how) = if up > 0 { ("$up LINES UP   ⌘END: NEWEST", Option<Went>.None) } else if story(a.panes[i].job, a.zone) is .Some((t, w)) { (t, Option<Went>.Some(w)) } else { ("", Option<Went>.None) }
-                (if a.guards() { "PASSWORD" } else { "" }, p.look.live, short, said, how, false)
+                (a.chip(), if a.fresh is .Failed(_) && !a.guards() { p.look.bad } else { p.look.live }, short, said, how, false)
             }
             .Find { needle, hits, at: k } => ("FIND", p.look.live, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}${if hits.len() >= MOST { "+" } else { "" }}   RETURN: OLDER" }, .None, true)
             .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, p.look.asks, cut_middle(plain(text), (std.num.max(at.w, px(420.0, s)) - px(420.0, s)) / p.labels.kind.cell_w), "RETURN: PASTE   ESC: DON'T", .None, false)
-            .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, p.look.asks, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
+            .Sure { end, running } => (match end { .All => "QUIT?", .Restart => "RESTART?", _ => "CLOSE?" }, p.look.asks, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
+            .Update => match a.fresh {
+                .Nothing | .Asking => ("UPDATE", p.look.live, "Asking GitHub for the newest version.", "ESC: NEVER MIND", .None, false)
+                .Newest => ("UP TO DATE", p.look.live, "$VERSION is the newest there is.", "ESC: DONE", .None, false)
+                .Out(v) => ("GET $v?", p.look.asks, "You have $VERSION. Your shells keep running.", "RETURN: GET IT   ESC: NOT NOW", .None, false)
+                .Getting(v) => ("GETTING $v", p.look.live, "You can go on working.", "ESC: DONE", .None, false)
+                .Ready { version, .. } => ("RESTART?", p.look.asks, "$version is in place. Restarting closes every tab.", "RETURN: RESTART   ESC: LATER", .None, false)
+                .Failed(why) => ("NOT UPDATED", p.look.bad, why.clone(), "RETURN: TRY AGAIN   ESC: DONE", .None, false)
+            }
         }
         let come = if chip.is_empty() { p.stir.word(1, true) } else { p.stir.word(print_of(chip), a.calm) }
         let chip_wide = (come.max(0.0) * (p.length(chip) + gap * 2).to_f32()).to_u64()

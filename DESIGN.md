@@ -1,6 +1,6 @@
-# Spectre in Blood: the design
+# Spectre Terminal in Blood: the design
 
-Spectre is a terminal. You type to a shell, it answers, and you can always find what you ran and how it
+Spectre Terminal is a terminal. You type to a shell, it answers, and you can always find what you ran and how it
 went. Everything else the old Spectre did (tube shaders, three phosphors, sounds, GPU telemetry, a model
 that explains errors, fleet lists, broadcast, decks, a URL scheme, scripting) is not a terminal, so it
 isn't here.
@@ -22,7 +22,8 @@ Tree     One(pane) | Two { across, part, a, b }
 Pane     { term, shell, life, job, ... }
 Life     Running | Ended { status }
 Job      Idle | Running { since } | Done { status, took }            from the shell's own marks
-Bar      Status | Find { ... } | Paste { ... } | Sure { ... }        one thing at a time
+Bar      Status | Find { ... } | Paste { ... } | Sure { ... } | Update   one thing at a time
+Fresh    Nothing | Asking | Newest | Out | Getting | Ready | Failed      what's known about a newer version
 Grip     Nothing | Text | Seam | ...                                 what the pointer has hold of
 ```
 
@@ -44,6 +45,17 @@ Nothing. There is one thread and one place it sleeps: `mac.next`. The pointer, a
 printed something and a deadline all end that sleep. A shell is read until it has nothing more to say or
 its share of the frame is used, so a flood of output can't hold up a key press. Nothing polls and nothing
 is redrawn on a timer.
+
+## A newer version
+
+It looks when the app opens or comes to the front, if a day has gone by, so there's no timer. News is a word in
+the line at the bottom and never a question by itself: Return belongs to the shell until someone clicks the
+word. The web part is Apple's (`NSURLSession`, no cookies, no cache). GitHub is believed about nothing but the
+number. The zip is read by our own reader, which refuses all of it when anything is odd, into a new folder on
+the same disk. There the Mac says whether it's whole, notarized and signed by us for this app, and its own
+papers have to give the number that was promised, which has to be higher than ours. Then the two apps trade
+places in one step, so there's no moment without one, and the old one is removed. The app that's open goes on.
+Nobody is made to restart.
 
 ## Drawing
 

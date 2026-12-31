@@ -41,6 +41,8 @@ pub enum Event {
     Woken
     Close
     Quit
+    /// What `fetch` was after: the web's own number for how it went, 0 when it didn't, and where it was in the end.
+    Fetched { code: u64, from: str, body: Vec<u8> }
 }
 
 @derive(Copy)
@@ -73,6 +75,9 @@ priv struct Inbox {
     free: u64
     /// A file had something to say. The event that says so can get lost in a menu.
     woken: bool = false
+    /// What the web has sent so far, and the most it may.
+    coming: Vec<u8> = []
+    most: u64 = 0
     /// What all three are told.
     told: u64 = 0
 }
@@ -138,7 +143,7 @@ pub fn Window.open(title: str, w: f64, h: f64, menus: [Menu], hooks: Hooked, qui
     Core.release(hold)
     let _ = Objc.get(app, Objc.sel(c"finishLaunching"))
     let _ = Objc.get(window, Objc.sel(c"center"))
-    // The Mac keeps the frame between runs under this name.
+    // The Mac keeps the frame between runs under this name. It isn't on show.
     let kept = given("Spectre")
     let _ = Objc.is1(window, Objc.sel(c"setFrameAutosaveName:"), kept)
     Core.release(kept)
