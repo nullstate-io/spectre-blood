@@ -271,14 +271,25 @@ pub fn Pane.link(mut p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
         while to + 1 < p.term.cols() && p.term.hyperlink_at(row, to + 1) == .Some(h.clone()) { to += 1 }
         // A program names these itself and can hide anything behind any word, a program on this Mac too.
         let goes = h.uri.lower()
-        if !goes.starts_with("https://") && !goes.starts_with("http://") && !goes.starts_with("mailto:") { return .None }
+        if !goes.starts_with("https://") && !goes.starts_with("http://") && !goes.starts_with("mailto:") || !is_honest(goes) { return .None }
         return .Some((p.piece(p.top() + row, from, to), h.uri.clone()))
     }
     let (cells, first) = p.whole_line(row)
     let .Some((from, to)) = link_in(cells, (p.top() + row - first) * p.term.cols() + col) else { return .None }
     let uri = ""
     for i in from..to + 1 { uri.push(cells[i]) }
+    if !is_honest(uri) { return .None }
     .Some((p.piece(first, from, to), uri))
+}
+
+/// Whether a link goes where it seems to. A name before an `@` can look like the page it leads to, and a
+/// backslash is read in one way by some programs and in another by the rest.
+pub fn is_honest(link: str) -> bool {
+    for i in 0..link.len() { if link.byte(i) <= 32 || link.byte(i) == 127 || link.byte(i) == '\\' { return false } }
+    let .Ok(at) = try std.text.find_from(link, "://", 0) else { return true }
+    let from = at + 3
+    let to = std.text.find_byte_from(link, from, { b => b == '/' || b == '?' || b == '#' }) ?? link.len()
+    to > from && std.text.find_byte_from(link[0..to], from, { b => b == '@' || b == '%' }) is .None
 }
 
 /// More than anyone steps through.

@@ -30,6 +30,8 @@ pub enum Event {
     Dragged { x: f64, y: f64, button: Button, mods: Mods }
     Up { x: f64, y: f64, button: Button, mods: Mods }
     Moved { x: f64, y: f64, mods: Mods }
+    /// A key such as ⌘ went down or up while the pointer was here.
+    Held { x: f64, y: f64, mods: Mods }
     /// `lines` is up the page. `fine` when it's points from a trackpad.
     Scrolled { x: f64, y: f64, lines: f64, fine: bool, mods: Mods }
     Dropped(Vec<str>)
@@ -219,7 +221,7 @@ pub fn Window.next(w: Window, ms: Option<u64>) -> Event needs { Objc, Core } {
             12 => {
                 let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e)
                 let p = Objc.moved(w.view, Objc.sel(c"convertPoint:fromView:"), Objc.point(w.window, Objc.sel(c"mouseLocationOutsideOfEventStream")), 0)
-                return .Moved { x: p.x, y: p.y, mods: mods_of(e) }
+                return .Held { x: p.x, y: p.y, mods: mods_of(e) }
             }
             // Ours, from `mac_ready`, which left a note as well.
             15 => ()
@@ -267,7 +269,8 @@ priv fn Window.key(w: Window, e: u64) -> Option<Event> needs { Objc, Core } {
         b.keying = false
         (std.mem.take(mut b.typed), b.composing)
     } }
-    if composing { return .None }
+    // One key can finish a word and begin the next.
+    if composing { return if typed is .Some(t) { .Some(.Typed(t)) } else { .None } }
     if was { return if typed is .Some(t) { .Some(.Typed(t)) } else { .None } }
     .Some(.Key { code, bare, text: typed ?? "", mods, again })
 }

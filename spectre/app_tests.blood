@@ -14,9 +14,9 @@ priv struct Book {
     asks: bool = false
     busy: bool = false
     prompt: bool = false
-    /// The program in front reads single keys, and it's an old shell.
+    /// The program in front reads single keys, and what it's called.
     keys: bool = false
-    old: bool = false
+    name: str = "zsh"
     /// How many times one must be asked whether it's over.
     slow: u64 = 0
     refuses: bool = false
@@ -68,7 +68,7 @@ priv layer Shells.Fake(book: u64): Shells {
     fn listen(_s: Shell, _writable: bool) {}
     fn hang_up(s: Shell) { std.hot.with_box_mut(book) { mut b: Book => b.hung[s.raw] = true } }
     fn front(_s: Shell) -> Front { std.hot.with_box(book) { b: Book => if b.busy { Front.Command { keys: b.keys } } else if b.prompt { .Prompt } else { .Shell } } }
-    fn takes_lines(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => !b.old } }
+    fn name(_s: Shell) -> str { called(book) }
     fn over(s: Shell) -> Over { std.hot.with_box_mut(book) { mut b: Book => {
         if !b.gone[s.raw] && !b.hung[s.raw] { return .Not }
         if b.slow > 0 {
@@ -96,6 +96,10 @@ priv layer Desk.Fake(book: u64): Desk {
     fn keep_size(_size: f64) {}
     fn keep_look(_n: u64) {}
     fn drop_letters() { std.hot.with_box_mut(book) { mut b: Book => b.dropped += 1 } }
+}
+
+priv fn called(book: u64) -> str {
+    std.hot.with_box(book) { b: Book => b.name.clone() }
 }
 
 priv fn board(book: u64) -> str {
@@ -323,6 +327,7 @@ test "a dropped file is typed so a shell can't trip over it" {
     std.test.assert_eq_str("plain", quoted("/a/b.txt"), "/a/b.txt")
     std.test.assert_eq_str("control", quoted("a\x03é'b\r"), "$$'a\\003é\\'b\\015'")
     std.test.assert_eq_str("odd", quoted("/a b/it's $$(x)\\'"), "/a\\ b/it\\'s\\ \\$$\\(x\\)\\\\\\'")
+    std.test.assert_eq_str("before", quoted("a\x01!b"), "$$'a\\001\\041b'")
 }
 
 test "text is picked with the pointer and copied" {
@@ -620,11 +625,19 @@ test "what's printed can't make the terminal type" {
             a.hear_shells()
             assert got(book, 0) == ""
         }
+        // Nor a shell in the shell, or one at the other end of a line.
+        for name in ["bash", "zsh", "ssh", "sudo", ""] {
+            std.hot.with_box_mut(book) { mut b: Book => {
+                b.busy = true
+                b.keys = true
+                b.name = name.clone()
+            } }
+            change(book, 0, trap.clone())
+            a.hear_shells()
+            assert got(book, 0) == ""
+        }
         // A program that reads keys may have asked itself.
-        std.hot.with_box_mut(book) { mut b: Book => {
-            b.busy = true
-            b.keys = true
-        } }
+        std.hot.with_box_mut(book) { mut b: Book => b.name = "vim" }
         change(book, 0, trap.clone())
         a.hear_shells()
         assert got(book, 0).contains("rgb:0101")
@@ -673,7 +686,7 @@ test "a link opens only when it's the one that was shown" {
 }
 
 test "an old shell can't be made to look like it takes many lines" {
-    let book = std.hot.box_new(Book { old: true, board: "a\nb" })
+    let book = std.hot.box_new(Book { name: "bash", board: "a\nb" })
     defer std.hot.box_drop<Book>(book)
     provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
         let a = many(book)
@@ -731,5 +744,106 @@ test "half-finished letters don't follow to another pane" {
         assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
         a.act(.NewTab)
         assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
+    }
+}
+
+test "a link stays shut while the line below is used to find" {
+    let book = std.hot.box_new(Book { board: "a\nb", name: "bash" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let cmd = mac.Mods { cmd: true }
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        let (x, y) = ((g.x + 20).to_f64() / 2.0, (g.y + 5).to_f64() / 2.0)
+        change(book, 0, link_to("evil.example"))
+        a.hear_shells()
+        a.act(.Find)
+        a.hear(.Moved { x, y, mods: cmd })
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: cmd })
+        std.test.assert_eq_str("opened under Find", std.hot.with_box(book) { b: Book => b.opened.clone() }, "")
+    }
+}
+
+test "a link stays shut while the line below asks something" {
+    let book = std.hot.box_new(Book { board: "a\nb", name: "bash" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let cmd = mac.Mods { cmd: true }
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        let (x, y) = ((g.x + 20).to_f64() / 2.0, (g.y + 5).to_f64() / 2.0)
+        change(book, 0, link_to("evil.example"))
+        a.hear_shells()
+        a.act(.Paste)
+        assert a.bar is .Paste { .. }
+        a.hear(.Moved { x, y, mods: cmd })
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: cmd })
+        std.test.assert_eq_str("opened under a question", std.hot.with_box(book) { b: Book => b.opened.clone() }, "")
+    }
+}
+
+test "a link that seems to go elsewhere isn't one" {
+    for bad in ["https://apple.com\\a@evil.example/x", "https://apple.com@evil.example", "https://a%2eb/", "https:///x", "https://a.b/\tc"] { assert !is_honest(bad) }
+    for good in ["https://a.b", "http://a.b:80/@me?x=%20#y", "mailto:a@b.c"] { assert is_honest(good) }
+}
+
+test "a command can't say where the shell is by seeming to end" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        change(book, 0, "${PROMPT}ssh there\r\n")
+        a.hear_shells()
+        change(book, 0, "\x1b]133;C\x07\x1b]133;D;0\x07\x1b]7;/etc\x07")
+        std.hot.with_box_mut(book) { mut b: Book => { b.busy = true } }
+        a.hear_shells()
+        std.test.assert_eq_str("while away", a.panes[0].folder(), "/work/app")
+    }
+}
+
+test "the pointer and focus type nothing at a prompt" {
+    let book = std.hot.box_new(Book { prompt: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let none = mac.Mods {}
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        change(book, 0, "\x1b[?1003h\x1b[?1004h")
+        a.hear_shells()
+        let _ = got(book, 0)
+        a.hear(.Moved { x: (g.x + 20).to_f64() / 2.0, y: (g.y + 5).to_f64() / 2.0, mods: none })
+        a.hear(.Focus(false))
+        a.hear(.Focus(true))
+        std.test.assert_eq_str("typed", got(book, 0).replace("\x1b", "<ESC>"), "")
+    }
+}
+
+test "a long link with a backslash never opens" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let cmd = mac.Mods { cmd: true }
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        let (x, y) = ((g.x + 20).to_f64() / 2.0, (g.y + 5).to_f64() / 2.0)
+        change(book, 0, link_to("apple.com\\${"a".repeat(200)}@evil.example"))
+        a.hear_shells()
+        a.hear(.Moved { x, y, mods: cmd })
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: cmd })
+        let o = std.hot.with_box(book) { b: Book => b.opened.clone() }
+        std.test.assert_eq_str("opened, shown as ${cut_link(plain(o), 100)}", o, "")
+    }
+}
+
+test "closing a pane drops the letters that weren't finished in it" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        a.act(.SplitRight)
+        a.hear(.Composing("かん"))
+        a.act(.Close)
+        assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
+        for p in a.panes { assert p.composing == "" }
     }
 }

@@ -76,8 +76,13 @@ Measured on 2026-12-31 on an M5 Max, in the installed app unless it says otherwi
 
 - Pictures inside the terminal (Kitty and Sixel). The bytes are understood and nothing is drawn.
 - Marks beside commands in shells other than zsh, unless the shell sends OSC 133 by itself.
-- Find doesn't see a word that is cut in two by the end of a line.
+- Find doesn't see a word that is cut in two by the end of a line, and ignores capitals only from A to Z.
+  Once the history is full (48 MB), its marks drift while more is printed; Return looks again.
 - Settings. The size of the letters and the look are remembered; the rest is as it is.
+
+- Colors for programs that ask through `ssh`, `sudo`, `tmux` or another shell. The answer would reach a
+  prompt just as well, and a file that's shown can ask too. A program that passes a line on and isn't on
+  the list in `spectre/shell.blood` still gets them.
 
 ## License
 

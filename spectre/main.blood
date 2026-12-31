@@ -127,7 +127,16 @@ priv fn Whole.fit(mut w: Whole) needs { mac.Objc, mac.Core, Shells } {
 /// While an edge is being dragged.
 @c_fn("spectre_draw")
 pub fn on_draw(whole: u64) {
-    provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } { turn(whole, .None) }
+    provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        // Nothing comes back for the rest until the edge or the menu is let go, so all of it is done here.
+        for _ in 0..12 {
+            turn(whole, .None)
+            let .Some(wait) = std.hot.try_with_box(whole) { w: Whole => if w.app.more || w.app.stale { w.app.due(w.drawn) } else { 0 } } else { return }
+            if wait == 0 { return }
+            let now = std.sys.Clock.now()
+            if wait > now { std.sys.Clock.sleep(std.time.nanos(std.num.min(wait - now, 9_000_000))) }
+        }
+    }
 }
 
 /// What VoiceOver reads: the lines on show.

@@ -7,8 +7,8 @@
   Reduce Motion turns that off, and nothing of it holds up a key.
 - When a shell can't start, the window says so. Return tries again.
 - Printed text can't make the terminal type. Before, showing a hostile file and pressing Return could run a
-  program that lay ready in the same folder.
-- A link opens only when it's the one that's shown below. Old shells always ask before many lines are pasted,
+  program that lay ready in the same folder, also in a shell inside the shell or behind `ssh`.
+- A link opens only when it's the one that's shown below, and never when it's made to look like another. Old shells always ask before many lines are pasted,
   and the question names letters that can't be seen.
 - A login elsewhere can't choose the folder of a new tab. Floods can't hold up the keyboard or fill the memory.
 - With About open, typing goes to About. A held key repeats. Output goes on while a menu is open. Half-finished

@@ -33,14 +33,26 @@ pub service Shells {
     /// Ends its line, as closing a window does. What it left running on purpose goes on. It's `over` later.
     fn hang_up(s: Shell)
     fn front(s: Shell) -> Front
-    /// Whether it's known to take pasted lines without running them when it says so. Old shells don't, and
-    /// anything they print can say so for them.
-    fn takes_lines(s: Shell) -> bool
+    /// What the program in front is called. Empty when the Mac doesn't say, as for one of another user.
+    fn name(s: Shell) -> str
     /// Whether it has ended. Lets go of it when it has: after that it's nobody's.
     fn over(s: Shell) -> Over
 }
 
-priv struct Kept { heard: mac.Heard, fd: i32 }
+/// Whether a shell may be reading what this program is sent: it is one, or it carries the line to one that
+/// can't be seen from here. Then what was printed can't be trusted to speak for whoever reads.
+pub fn hides_shell(name: str) -> bool {
+    let shells = " sh bash dash ksh mksh csh tcsh zsh fish nu xonsh elvish pwsh "
+    let lines = " ssh autossh mosh mosh-client et telnet rlogin login su sudo doas screen tmux zellij script expect rlwrap docker podman nerdctl container kubectl lima limactl colima orb orbctl multipass vagrant gcloud aws az cu minicom picocom tio socat nc ncat "
+    name.is_empty() || name.contains(" ") || shells.contains(" $name ") || lines.contains(" $name ")
+}
+
+/// Whether what it prints is enough to know that pasted lines don't run at once. These two say so themselves
+/// at every prompt.
+pub fn takes_lines(name: str) -> bool { name == "zsh" || name == "fish" || !hides_shell(name) }
+
+/// `heard` is none once its line was ended.
+priv struct Kept { heard: Option<mac.Heard>, fd: i32 }
 priv linear struct Held { p: pty.Pty, k: Kept }
 
 pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, mac.Core, mac.Back } {
@@ -65,7 +77,7 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         mac.whole_letters(fd)
         let heard = w.listen(fd)
         heard.again(false)
-        match move std.hot.try_box_new(Held { p, k: Kept { heard, fd } }) {
+        match move std.hot.try_box_new(Held { p, k: Kept { heard: .Some(heard), fd } }) {
             .Ok(raw) => .Some(Shell { raw })
             .Err(Held { p: lost, .. }) => {
                 heard.stop()
@@ -108,13 +120,14 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
 
     fn listen(s: Shell, writable: bool) {
         let h = std.hot.box_take<Held>(s.raw)
-        h.k.heard.again(writable)
+        if h.k.heard is .Some(heard) { heard.again(writable) }
         std.hot.box_put(s.raw, move h)
     }
 
     fn hang_up(s: Shell) {
         let h = std.hot.box_take<Held>(s.raw)
-        h.k.heard.stop()
+        if h.k.heard is .Some(heard) { heard.stop() }
+        h.k.heard = .None
         mac.hang_line(h.k.fd)
         std.hot.box_put(s.raw, move h)
     }
@@ -128,12 +141,11 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         if first > 0 && first.to_u32() != own { .Command { keys } } else if keys { .Prompt } else { .Shell }
     }
 
-    fn takes_lines(s: Shell) -> bool {
+    fn name(s: Shell) -> str {
         let h = std.hot.box_take<Held>(s.raw)
         let first = mac.in_front(h.k.fd)
         std.hot.box_put(s.raw, move h)
-        let name = mac.name_of(first)
-        !name.is_empty() && !" sh bash dash ksh csh tcsh ".contains(" $name ")
+        mac.name_of(first)
     }
 
     fn over(s: Shell) -> Over {
@@ -142,7 +154,7 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         std.hot.box_put(s.raw, move h)
         let .Some(how) = ended else { return .Not }
         let Held { p, k } = std.hot.box_into_inner<Held>(s.raw)
-        k.heard.stop()
+        if k.heard is .Some(heard) { heard.stop() }
         // It has ended, so this only closes the line.
         let _ = pty.Pty.kill_and_close(move p)
         .Yes { status: how.code() }
@@ -176,6 +188,8 @@ if [[ -o interactive ]]; then
     local ended=$?
     [[ -n "$_spectre_ran" ]] && printf '\e]133;D;%d\a' $ended
     typeset -g _spectre_ran=
+    # What a program that broke off, or a file that was shown, may have left on.
+    printf '\e[?9l\e[?1000l\e[?1002l\e[?1003l\e[?1004l\e[?47l\e[=0u\e[?25h'
     printf '\e]7;%s\a\e]133;A\a' "$PWD"
   }
   _spectre_after() { typeset -g _spectre_ran=1; printf '\e]133;C\a' }

@@ -102,7 +102,15 @@ pub fn on_mouse(me: u64, _sel: u64, e: u64) {
 }
 
 @c_fn("mac_menu")
-pub fn on_menu(me: u64, _sel: u64, item: u64) { provide { Objc } { note(me, .Menu(Objc.get(item, Objc.sel(c"tag")))) } }
+pub fn on_menu(me: u64, _sel: u64, item: u64) {
+    provide { Objc, Core } {
+        // ⌘W is for the window that has the keyboard, and that can be About.
+        let first = Objc.get(Objc.get(Objc.class(c"NSApplication"), Objc.sel(c"sharedApplication")), Objc.sel(c"keyWindow"))
+        if first != 0 && first != Objc.get(me, Objc.sel(c"window")) && said(Objc.get(item, Objc.sel(c"keyEquivalent"))) == "w" {
+            let _ = Objc.get1(first, Objc.sel(c"performClose:"), 0)
+        } else { note(me, .Menu(Objc.get(item, Objc.sel(c"tag")))) }
+    }
+}
 
 /// While the edge of a window is being dragged the system doesn't come back to `next`, so the picture is
 /// drawn again right here.

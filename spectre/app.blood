@@ -225,7 +225,7 @@ pub fn App.tell_focus(mut a: App) needs { Shells } {
     if now == a.told { return }
     for (id, on) in [(a.told, false), (now, true)] { if id is .Some(p) { if a.pane_index(p) is .Some(i) {
         let b = a.panes[i].term.encode_focus(on)
-        a.send(i, b.view_of())
+        if b.len() > 0 && !(Shells.front(a.panes[i].shell) is .Prompt) { a.send(i, b.view_of()) }
     } } }
     a.told = now
 }
@@ -301,6 +301,7 @@ pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } 
     let .Some(i) = a.pane_index(id) else { return }
     let user = if a.at < a.tabs.len() { a.tabs[a.at].focus } else { id }
     let .Ok(p) = try a.panes.remove(i) else { return }
+    if !p.composing.is_empty() { Desk.drop_letters() }
     if p.life is .Running {
         Shells.hang_up(p.shell)
         a.leaving.push(p.shell)
@@ -401,7 +402,8 @@ priv fn App.answer(mut a: App, i: u64) needs { Shells } {
     let said = std.mem.replace(mut a.panes[i].answers, [])
     if !(a.panes[i].life is .Running) || a.panes[i].outbox.len() + said.len() > OWED { return }
     let goes = match Shells.front(a.panes[i].shell) {
-        .Command { keys } => keys
+        // A program that hides a shell passes on what it gets, and a color spells a path: `rgb:12/34/56`.
+        .Command { keys } => keys && (is_numbers(said) || !hides_shell(Shells.name(a.panes[i].shell)))
         // A shell asks as well. It gets what's only numbers.
         .Prompt => is_numbers(said)
         .Shell => false
@@ -426,8 +428,11 @@ priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Des
     let id = a.panes[i].id
     let shown = a.grid_of(id) is .Some(_)
     let name = a.tab_name_of(id)
+    let place = a.panes[i].place.clone()
     let news = a.panes[i].feed(bytes, now, std.sys.Clock.wall().ns / 1_000_000_000)
     a.answer(i)
+    // Only the shell knows where it is, and it's silent while something else runs.
+    if a.panes[i].place != place && Shells.front(a.panes[i].shell) is .Command { .. } { a.panes[i].place = place }
     if shown { a.stale = true }
     if a.panes[i].job is .Running { since, .. } { if now > since + SECOND && Shells.front(a.panes[i].shell) is .Prompt && !a.panes[i].term.is_alt_screen() { a.panes[i].job = .Idle } }
     for n in news {
