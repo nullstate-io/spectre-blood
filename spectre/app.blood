@@ -47,6 +47,8 @@ pub struct App {
     pub zone: i64 = 0
     /// Points; the letters of the shell.
     pub size: f64 = USUAL
+    /// Which of `LOOKS` it wears.
+    pub look: u64 = 0
     pub focus: bool = true
     /// Under the pointer, while ⌘ is held.
     pub link: Option<Link> = .None
@@ -130,21 +132,26 @@ pub fn App.place(mut a: App) needs { Shells } {
     }
 }
 
-/// Starts a shell in the folder of the one in use. None when the Mac won't.
-pub fn App.new_pane(mut a: App) -> Option<u64> needs { Shells, std.sys.Clock } {
+/// Starts a shell in the folder of the one in use. When the Mac won't, the pane says so.
+pub fn App.new_pane(mut a: App) -> u64 needs { Shells, std.sys.Clock } {
     let cwd = if a.here() is .Some(i) { a.panes[i].folder() } else { "" }
     let f = a.frame
     let whole = Area { x: 0, y: px(STRIP, f.scale), w: f.w, h: std.num.max(f.h, px(STRIP + STATUS, f.scale)) - px(STRIP + STATUS, f.scale) }
     let g = grid(whole, (f.cell_w, f.cell_h), f.scale)
-    let .Some(shell) = Shells.start(Start { cwd, cols: g.cols, rows: g.rows, w: g.cols * f.cell_w, h: g.rows * f.cell_h }) else { return .None }
     let id = a.next
     a.next += 1
-    a.panes.push(Pane.new(id, shell, g, std.sys.Clock.now()))
-    .Some(id)
+    let started = Shells.start(Start { cwd, cols: g.cols, rows: g.rows, w: g.cols * f.cell_w, h: g.rows * f.cell_h })
+    let p = Pane.new(id, started ?? Shell { raw: 0 }, g, LOOKS[a.look], std.sys.Clock.now())
+    if started is .None {
+        p.life = .Ended { status: .None }
+        p.term.feed(std.bytes.of_str("Spectre couldn't start your shell.\r\n"))
+    }
+    a.panes.push(p)
+    id
 }
 
 pub fn App.new_tab(mut a: App) needs { Shells, Desk, std.sys.Clock } {
-    let .Some(id) = a.new_pane() else { return }
+    let id = a.new_pane()
     let to = if a.tabs.is_empty() { 0 } else { a.at + 1 }
     a.tabs.insert(to, Tab { tree: .One(id), focus: id }) ?? a.tabs.push(Tab { tree: .One(id), focus: id })
     a.go(to)
@@ -154,7 +161,7 @@ pub fn App.new_tab(mut a: App) needs { Shells, Desk, std.sys.Clock } {
 pub fn App.split(mut a: App, across: bool) needs { Shells, Desk, std.sys.Clock } {
     let .Some(g) = a.grid_of(a.tabs[a.at].focus) else { return }
     if across && g.cols < 24 || !across && g.rows < 6 { return }
-    let .Some(id) = a.new_pane() else { return }
+    let id = a.new_pane()
     let t = a.tabs[a.at].tree.clone()
     a.tabs[a.at] = Tab { tree: t.split(a.tabs[a.at].focus, across, id), focus: id }
     a.place()
@@ -399,4 +406,16 @@ pub fn App.on_show(a: App) -> str {
     for r in 0..a.panes[i].term.rows() { out.push("${a.panes[i].term.row_text(r).trim()}\n") }
     // Nobody wants to hear the empty lines below.
     out.trim_end()
+}
+
+/// Puts on another look, everywhere at once.
+pub fn App.wear(mut a: App, n: u64) needs { Desk } {
+    if n >= LOOKS.len() { return }
+    a.look = n
+    a.stale = true
+    for i in 0..a.panes.len() {
+        a.panes[i].term.set_palette(LOOKS[n].palette())
+        a.panes[i].paint += 1
+    }
+    Desk.keep_look(n)
 }

@@ -13,6 +13,7 @@ priv struct Book {
     grid: Vec<(u64, u64)> = []
     asks: bool = false
     busy: bool = false
+    refuses: bool = false
     status: u32 = 0
     /// The most it takes in one go.
     takes: u64 = 100000
@@ -27,6 +28,7 @@ priv struct Book {
 priv layer Shells.Fake(book: u64): Shells {
     fn start(how: Start) -> Option<Shell> {
         std.hot.with_box_mut(book) { mut b: Book => {
+            if b.refuses { return .None }
             b.says.push("")
             b.got.push("")
             b.gone.push(false)
@@ -77,6 +79,7 @@ priv layer Desk.Fake(book: u64): Desk {
     fn guard(on: bool) { std.hot.with_box_mut(book) { mut b: Book => b.guarded = on } }
     fn caret(_at: mac.Rect) {}
     fn keep_size(_size: f64) {}
+    fn keep_look(_n: u64) {}
 }
 
 priv fn board(book: u64) -> str {
@@ -411,5 +414,31 @@ test "only links to pages and mail open" {
         a.hear_shells()
         assert a.panes[0].link(0, 1) is .None
         assert a.panes[0].link(0, 6) is .Some((_, "https://a.b/c"))
+    }
+}
+
+test "a shell that can't start says so, and Return tries again" {
+    let book = std.hot.box_new(Book { refuses: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        assert a.on_show().contains("couldn't start") && a.panes[0].life is .Ended { .. } && !a.done
+        std.hot.with_box_mut(book) { mut b: Book => b.refuses = false }
+        a.hear(key(ENTER, "\r"))
+        assert a.panes.len() == 1 && a.panes[0].life is .Running
+    }
+}
+
+test "another look reaches every pane" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.act(.NewTab)
+        a.act(.Wear(1))
+        a.act(.SplitRight)
+        for p in a.panes { assert ink_of(p.term.palette_color(.Background)) == BLOOD.ink }
     }
 }

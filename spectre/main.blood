@@ -1,7 +1,7 @@
 /// Spectre, a terminal: one window, one place that sleeps, and a turn for each thing that happens.
 namespace spectre
 
-pub const VERSION: str = "2.0.0"
+pub const VERSION: str = "2.1.0"
 
 /// All there is. It's kept where the system's callbacks can reach it too.
 pub struct Whole { app: App, press: Press, pub window: mac.Window, drawn: u64 = 0, size: f64, quiet: bool }
@@ -31,6 +31,8 @@ pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, p
     let (_, _, scale) = window.size()
     let .Some(press) = Press.open(size, scale) else { return .None }
     let app = App.new(std.sys.Env.var("HOME") ?? "/", size)
+    let look = mac.kept("look")
+    if look >= 1.0 && look < LOOKS.len().to_f64() { app.look = look.to_u64() }
     // The window says so when it gets the keyboard. A rehearsal never does and acts as if.
     app.focus = quiet
     app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0

@@ -16,6 +16,7 @@ pub service Desk {
     /// Where an input method belongs, in points.
     fn caret(at: mac.Rect)
     fn keep_size(size: f64)
+    fn keep_look(n: u64)
 }
 
 pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
@@ -30,4 +31,5 @@ pub layer Desk.Real(w: mac.Window): Desk needs { mac.Objc, mac.Core } {
     fn guard(on: bool) { mac.guard_keys(on) }
     fn caret(at: mac.Rect) { w.caret(at) }
     fn keep_size(size: f64) { mac.keep("size", size) }
+    fn keep_look(n: u64) { mac.keep("look", n.to_f64()) }
 }

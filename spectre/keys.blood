@@ -8,6 +8,8 @@ pub enum Act {
     Find, FindNext, FindBack
     LastPrompt, NextPrompt, Top, Bottom
     Bigger, Smaller, Usual
+    /// One of `LOOKS`.
+    Wear(u64)
     NextTab, BackTab, PaneLeft, PaneRight, PaneUp, PaneDown
     Tab(u64)
 }
@@ -35,7 +37,8 @@ pub fn menus() -> Vec<List> {
         List { title: "View", lines: [
             Line { name: "Previous Command", key: "\u{f700}", act: .Some(.LastPrompt) }, Line { name: "Next Command", key: "\u{f701}", act: .Some(.NextPrompt) }
             Line { name: "Oldest Line", key: "\u{f729}", act: .Some(.Top) }, Line { name: "Newest Line", key: "\u{f72b}", act: .Some(.Bottom) }, Line {}
-            Line { name: "Bigger", key: "=", act: .Some(.Bigger) }, Line { name: "Smaller", key: "-", act: .Some(.Smaller) }, Line { name: "Usual Size", key: "0", act: .Some(.Usual) }
+            Line { name: "Bigger", key: "=", act: .Some(.Bigger) }, Line { name: "Smaller", key: "-", act: .Some(.Smaller) }, Line { name: "Usual Size", key: "0", act: .Some(.Usual) }, Line {}
+            Line { name: "Relay Look", act: .Some(.Wear(0)) }, Line { name: "Blood Look", act: .Some(.Wear(1)) }
         ] }
         List { title: "Window", lines: window }
     ]

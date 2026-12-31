@@ -99,6 +99,7 @@ pub fn App.act(mut a: App, what: Act) needs { Shells, Desk, std.sys.Clock } {
         .Top => a.panes[i].term.scroll(.Top)
         .Bottom => a.panes[i].term.scroll(.Bottom)
         .Bigger => a.resize_letters(a.size + 1.0)
+        .Wear(n) => a.wear(n)
         .Smaller => a.resize_letters(a.size - 1.0)
         .Usual => a.resize_letters(USUAL)
         .NextTab => a.go((a.at + 1) % n)
@@ -255,7 +256,7 @@ priv fn App.typed(mut a: App, move t: str) needs { Shells } {
 /// Another shell in the place of one that ended.
 priv fn App.restart(mut a: App, i: u64) needs { Shells, Desk, std.sys.Clock } {
     let old = a.panes[i].id
-    let .Some(new) = a.new_pane() else { return }
+    let new = a.new_pane()
     let t = a.tabs[a.at].tree.clone()
     a.tabs[a.at] = Tab { tree: t.split(old, true, new), focus: new }
     a.drop_pane(old)

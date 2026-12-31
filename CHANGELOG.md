@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 (2026-12-31)
+
+- A second look, Blood: View, Blood Look. It's remembered.
+- When a shell can't start, the window says so. Return tries again.
+
 ## 2.0.0 (2026-12-31)
 
 Built again from the idea, in Blood. The 1.x line was a fork of Ghostty with a Swift shell around it.

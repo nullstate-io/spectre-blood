@@ -44,9 +44,9 @@ pub enum News { Bell, Finished { status: i32, took: u64 } }
 /// Bytes of memory a pane's past may take before the oldest lines go.
 const PAST: u64 = 48 * 1024 * 1024
 
-pub fn Pane.new(id: u64, shell: Shell, g: Grid, now: u64) -> Pane {
+pub fn Pane.new(id: u64, shell: Shell, g: Grid, look: Look, now: u64) -> Pane {
     let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(g.rows, g.cols), scrollback: .Bytes(PAST) })
-    term.set_palette(relay())
+    term.set_palette(look.palette())
     Pane { id, term, shell, born: now, outbox: std.bytes.Bytes.new(), snap: vt.Snapshot.empty() }
 }
 

@@ -1,20 +1,47 @@
-/// Relay's colors, and the sizes everything is measured in.
+/// The looks, and the sizes everything is measured in.
 namespace spectre
 
-pub const INK: u32 = 0xff08090b
-pub const PAPER: u32 = 0xfff1f3ef
-/// The strip, the status line and what's raised off the ground.
-pub const PLATE: u32 = 0xff101216
-pub const RULE: u32 = 0xff24282c
-pub const MUTED: u32 = 0xff9fa6b2
-pub const FAINT: u32 = 0xff6c737c
-pub const ACID: u32 = 0xffcaff00
-pub const MAGENTA: u32 = 0xffff168b
-pub const ROSE: u32 = 0xffff677c
-pub const PICKED: u32 = 0xff30265b
-/// Under what was found, and under the one that's being looked at.
-pub const HIT: u32 = 0xff3b4a00
-pub const HIT_HERE: u32 = ACID
+/// Everything that has a color, by what it's for.
+@derive(Copy)
+pub struct Look {
+    pub ink: u32
+    pub paper: u32
+    /// What's raised off the ground.
+    pub plate: u32
+    pub rule: u32
+    pub muted: u32
+    pub faint: u32
+    /// What's chosen, and what went well.
+    pub live: u32
+    /// A question that waits for an answer.
+    pub asks: u32
+    pub bad: u32
+    pub picked: u32
+    /// Under what was found. The one that's being looked at gets `live`.
+    pub hit: u32
+    pub ansi: [u32; 16]
+}
+
+pub const RELAY: Look = Look {
+    ink: 0xff08090b, paper: 0xfff1f3ef, plate: 0xff101216, rule: 0xff24282c, muted: 0xff9fa6b2, faint: 0xff6c737c
+    live: 0xffcaff00, asks: 0xffff168b, bad: 0xffff677c, picked: 0xff30265b, hit: 0xff3b4a00
+    ansi: [
+        0x1c2027, 0xff677c, 0xb7df65, 0xffd478, 0xa58bff, 0xff75bb, 0x73d8e8, 0xd7dcd4
+        0x7c838f, 0xff8b9a, 0xcaff00, 0xffe6a7, 0xc2b2ff, 0xffa4d2, 0xa1edf1, 0xf1f3ef
+    ]
+}
+
+/// Red is what's alive here, so what went wrong is amber.
+pub const BLOOD: Look = Look {
+    ink: 0xff0b0405, paper: 0xfff6e7e4, plate: 0xff1b090b, rule: 0xff3c1418, muted: 0xffbb9b99, faint: 0xff8d6463
+    live: 0xffff2438, asks: 0xfff6e7e4, bad: 0xffffb02e, picked: 0xff5c0f1d, hit: 0xff4f0c15
+    ansi: [
+        0x261012, 0xff5566, 0xaac58b, 0xffb861, 0xa996dc, 0xea7ba3, 0x90c9c6, 0xe3d2cf
+        0x967170, 0xff7f8b, 0xc8dfaa, 0xffd193, 0xc6b7ec, 0xffa2c0, 0xb5e2de, 0xfff4f1
+    ]
+}
+
+pub const LOOKS: [Look; 2] = [RELAY, BLOOD]
 
 /// In points.
 pub const STRIP: f64 = 32.0
@@ -32,17 +59,13 @@ pub const BOLD: u64 = 1
 pub const USUAL: f64 = 13.0
 pub const LABEL: f64 = 11.0
 
-const ANSI: [u32; 16] = [
-    0x1c2027, 0xff677c, 0xb7df65, 0xffd478, 0xa58bff, 0xff75bb, 0x73d8e8, 0xd7dcd4
-    0x7c838f, 0xff8b9a, 0xcaff00, 0xffe6a7, 0xc2b2ff, 0xffa4d2, 0xa1edf1, 0xf1f3ef
-]
-
-pub fn relay() -> vt.Palette {
+/// What a program's colors mean in this look.
+pub fn Look.palette(l: Look) -> vt.Palette {
     let p = vt.Palette.default_dark()
-    for i in 0..16 { p.base_ansi[i] = rgb(ANSI[i]) }
-    p.base_fg = rgb(PAPER)
-    p.base_bg = rgb(INK)
-    p.base_cursor = rgb(ACID)
+    for i in 0..16 { p.base_ansi[i] = rgb(l.ansi[i]) }
+    p.base_fg = rgb(l.paper)
+    p.base_bg = rgb(l.ink)
+    p.base_cursor = rgb(l.live)
     p
 }
 

@@ -61,10 +61,10 @@ priv fn color_at(x: f64, y: f64) -> Option<u32> {
     let (dx, dy) = ((x - 512.0) / 412.0, (y - 512.0) / 412.0)
     let round = (dx * dx) * (dx * dx) * (dx * dx) + (dy * dy) * (dy * dy) * (dy * dy)
     if round > 1.0 { return .None }
-    if is_ghost(x - 432.0, y - 287.0) { return .Some(spectre.ACID) }
+    if is_ghost(x - 432.0, y - 287.0) { return .Some(spectre.RELAY.live) }
     // It was here a moment ago.
-    if y >= 287.0 && y < 737.0 && (x >= 376.0 && x < 412.0 || x >= 334.0 && x < 356.0 || x >= 304.0 && x < 314.0) { return .Some(spectre.MAGENTA) }
-    .Some(if round > 0.955 { spectre.RULE } else { spectre.INK })
+    if y >= 287.0 && y < 737.0 && (x >= 376.0 && x < 412.0 || x >= 334.0 && x < 356.0 || x >= 304.0 && x < 314.0) { return .Some(spectre.RELAY.asks) }
+    .Some(if round > 0.955 { spectre.RELAY.rule } else { spectre.RELAY.ink })
 }
 
 /// Five columns of 60 wide and 450 high, with two gaps at the bottom.

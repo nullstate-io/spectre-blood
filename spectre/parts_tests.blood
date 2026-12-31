@@ -166,3 +166,30 @@ test "the version is the same everywhere" {
         assert spectre.pack.papers().contains("<string>$VERSION</string>")
     }
 }
+
+/// How far apart two colors are to the eye, from 1 to 21, the way WCAG counts it.
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (light(a), light(b))
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+priv fn light(c: u32) -> f64 {
+    let sum: f64 = 0.0
+    let parts: [(u32, f64); 3] = [(c >> 16 & 255, 0.2126), (c >> 8 & 255, 0.7152), (c & 255, 0.0722)]
+    for (v, part) in parts {
+        let s = v.to_f64() / 255.0
+        sum += part * if s <= 0.03928 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }
+    }
+    sum
+}
+
+test "every look can be read, and good never looks like bad" {
+    for l in LOOKS {
+        for c in [l.paper, l.muted, l.live, l.asks, l.bad] { assert contrast(c, l.ink) >= 4.5 }
+        assert contrast(l.faint, l.ink) >= 3.0
+        for c in [l.picked, l.hit] { assert contrast(l.paper, c) >= 4.5 }
+        // Black is for grounds; everything else is written with.
+        for i in 1..16 { assert contrast(l.ansi[i], l.ink) >= (if i == 8 { 4.0 } else { 4.5 }) }
+        assert contrast(l.live, l.bad) >= 1.5
+    }
+}

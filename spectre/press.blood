@@ -6,6 +6,7 @@ pub struct Press {
     pub letters: Letters
     pub labels: Letters
     screen: mac.Screen
+    look: Look = RELAY
     band: Band
     /// What the window was laid out like in the last picture.
     shape: u64 = 0
@@ -37,9 +38,10 @@ priv fn with(print: u64, more: u64) -> u64 { std.hash.mix64(print ^ more.wrappin
 /// Draws what changed and shows it. False when there was nothing to draw in.
 pub fn Press.draw(mut p: Press, mut a: App, w: mac.Window) -> bool needs { mac.Objc, mac.Core, Desk } {
     let f = a.frame
+    p.look = LOOKS[a.look]
     p.screen.fit(f.w, f.h)
     if !p.screen.turn() { return false }
-    let shape = print_of("${f.w} ${f.h} ${f.scale} ${f.cell_w} ${f.cell_h}")
+    let shape = print_of("${f.w} ${f.h} ${f.scale} ${f.cell_w} ${f.cell_h} ${a.look}")
     for (id, at) in a.places.panes { shape = with(with(with(shape, id), at.x << 32 | at.y), at.w << 32 | at.h) }
     if shape != p.shape { p.screen.forget() }
     p.shape = shape
@@ -49,7 +51,7 @@ pub fn Press.draw(mut p: Press, mut a: App, w: mac.Window) -> bool needs { mac.O
     for (id, at) in a.places.panes.clone() { if a.pane_index(id) is .Some(i) { p.pane(mut a, i, at, mut slot) } }
     for s in a.places.seams {
         if p.screen.differs(slot, 1) {
-            p.band.wipe(s.at.w, s.at.h, RULE)
+            p.band.wipe(s.at.w, s.at.h, p.look.rule)
             p.show(s.at.x, s.at.y)
         }
         slot += 1
@@ -119,26 +121,26 @@ priv fn Press.strip(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
     if p.screen.differs(slot, with(print, if a.focus { 1 } else { 2 })) {
         let s = a.frame.scale
         let (h, line) = (a.places.strip.h, px(1.0, s))
-        p.band.wipe(a.places.strip.w, h, INK)
-        p.band.fill(0, h - line, a.places.strip.w, line, RULE)
+        p.band.wipe(a.places.strip.w, h, p.look.ink)
+        p.band.fill(0, h - line, a.places.strip.w, line, p.look.rule)
         for i in 0..a.tabs.len() {
             let t = a.places.tabs[i]
             let here = i == a.at
-            if here { p.band.fill(t.x, 0, t.w, h, if a.focus { ACID } else { MUTED }) } else { p.band.fill(t.x + t.w - line, 0, line, h, RULE) }
-            let ink = if here { INK } else { MUTED }
-            let x = p.say(t.x + px(12.0, s), "${i + 1}", BOLD, if here { INK } else { FAINT }) + p.labels.kind.cell_w
+            if here { p.band.fill(t.x, 0, t.w, h, if a.focus { p.look.live } else { p.look.muted }) } else { p.band.fill(t.x + t.w - line, 0, line, h, p.look.rule) }
+            let ink = if here { p.look.ink } else { p.look.muted }
+            let x = p.say(t.x + px(12.0, s), "${i + 1}", BOLD, if here { p.look.ink } else { p.look.faint }) + p.labels.kind.cell_w
             let room = (std.num.max(t.x + t.w, x + px(12.0, s)) - x - px(12.0, s)) / p.labels.kind.cell_w
             let to = p.say(x, cut(names[i], room), if here { BOLD } else { 0 }, ink)
             if a.tab_news(i) is .Some(well) {
                 let size = px(6.0, s)
-                p.band.fill(std.num.min(to + px(6.0, s), t.x + t.w - size - line), (h - size) / 2, size, size, if well { ACID } else { ROSE })
+                p.band.fill(std.num.min(to + px(6.0, s), t.x + t.w - size - line), (h - size) / 2, size, size, if well { p.look.live } else { p.look.bad })
             }
         }
         let more = a.places.tabs[a.tabs.len()]
         // A plus, drawn, so it's as sharp as the rules around it.
         let (arm, mx, my) = (px(4.5, s), more.x + more.w / 2, h / 2)
-        p.band.fill(mx - arm, my - line / 2, arm * 2, line, MUTED)
-        p.band.fill(mx - line / 2, my - arm, line, arm * 2, MUTED)
+        p.band.fill(mx - arm, my - line / 2, arm * 2, line, p.look.muted)
+        p.band.fill(mx - line / 2, my - arm, line, arm * 2, p.look.muted)
         p.show(0, 0)
     }
     slot += 1
@@ -177,36 +179,36 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
     if a.here() is .Some(i) {
         // What to say: a filled word, then a line, then something on the right with a mark before it.
         let (chip, chip_ink, words, right, went, typing): (str, u32, str, str, Option<Went>, bool) = match a.bar {
-            .Status => if a.link is .Some(l) { ("OPENS", ACID, l.goes.clone(), "", .None, false) } else if a.panes[i].life is .Ended { status } {
-                (if status is .Some(n) { "ENDED WITH $n" } else { "ENDED" }, ROSE, "The shell stopped.", "RETURN: NEW SHELL   ⌘W: CLOSE", .None, false)
+            .Status => if a.link is .Some(l) { ("OPENS", p.look.live, l.goes.clone(), "", .None, false) } else if a.panes[i].life is .Ended { status } {
+                (if status is .Some(n) { "ENDED WITH $n" } else { "ENDED" }, p.look.bad, "The shell stopped.", "RETURN: NEW SHELL   ⌘W: CLOSE", .None, false)
             } else {
                 let folder = a.panes[i].folder()
                 let short = if folder == a.home { "~" } else if folder.starts_with("${a.home}/") { "~${folder[a.home.len()..]}" } else { folder }
                 let up = a.panes[i].term.viewport_offset()
                 let (said, how) = if up > 0 { ("$up LINES UP   ⌘END: NEWEST", Option<Went>.None) } else if story(a.panes[i].job, a.zone) is .Some((t, w)) { (t, Option<Went>.Some(w)) } else { ("", Option<Went>.None) }
-                (if a.guards() { "PASSWORD" } else { "" }, ACID, short, said, how, false)
+                (if a.guards() { "PASSWORD" } else { "" }, p.look.live, short, said, how, false)
             }
-            .Find { needle, hits, at: k } => ("FIND", ACID, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}   RETURN: OLDER" }, .None, true)
-            .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, MAGENTA, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
-            .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, MAGENTA, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
+            .Find { needle, hits, at: k } => ("FIND", p.look.live, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}   RETURN: OLDER" }, .None, true)
+            .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, p.look.asks, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
+            .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, p.look.asks, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
         }
         let print = with(with(print_of("$chip\n$words\n$right"), chip_ink.to_u64()), match went { .None => 0, .Some(.Well) => 1, .Some(.Badly) => 2, .Some(.Unknown) => 3 })
         if p.screen.differs(slot, print) {
-            p.band.wipe(at.w, h, INK)
-            p.band.fill(0, 0, at.w, line, RULE)
+            p.band.wipe(at.w, h, p.look.ink)
+            p.band.fill(0, 0, at.w, line, p.look.rule)
             let x = gap
             if !chip.is_empty() {
                 let wide = p.length(chip) + gap * 2
                 p.band.fill(0, 0, wide, h, chip_ink)
-                p.say(gap, chip, BOLD, INK)
+                p.say(gap, chip, BOLD, p.look.ink)
                 x = wide + gap
             }
             let mark = px(7.0, s)
             let right_wide = p.length(right) + if went is .Some(_) { mark + px(7.0, s) } else { 0 }
             let from = std.num.max(at.w, right_wide + gap) - right_wide - gap
             let room = (std.num.max(from, x + gap) - x - gap) / p.labels.kind.cell_w
-            let to = p.say(x, if typing || !chip.is_empty() { cut(words, room) } else { cut_front(words, room) }, 0, if typing || !chip.is_empty() { PAPER } else { MUTED })
-            if typing { p.band.fill(to + px(1.0, s), (h - p.labels.kind.cell_h) / 2, px(2.0, s), p.labels.kind.cell_h, ACID) }
+            let to = p.say(x, if typing || !chip.is_empty() { cut(words, room) } else { cut_front(words, room) }, 0, if typing || !chip.is_empty() { p.look.paper } else { p.look.muted })
+            if typing { p.band.fill(to + px(1.0, s), (h - p.labels.kind.cell_h) / 2, px(2.0, s), p.labels.kind.cell_h, p.look.live) }
             // On a narrow window the folder matters more.
             if from > x + gap {
                 let rx = from
@@ -214,7 +216,7 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
                     p.mark(rx, (h - mark) / 2, mark, w)
                     rx += mark + px(7.0, s)
                 }
-                p.say(rx, right, 0, if went is .Some(.Badly) { ROSE } else { MUTED })
+                p.say(rx, right, 0, if went is .Some(.Badly) { p.look.bad } else { p.look.muted })
             }
             p.show(0, at.y)
         }
@@ -225,13 +227,13 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
 /// Filled when it went well, a cross when it didn't, hollow while nobody knows. A shape as well as a color.
 priv fn Press.mark(mut p: Press, x: u64, y: u64, size: u64, went: Went) {
     match went {
-        .Well => p.band.fill(x, y, size, size, ACID)
-        .Unknown => p.band.edge(x, y, size, size, std.num.max(size / 6, 1), MUTED)
+        .Well => p.band.fill(x, y, size, size, p.look.live)
+        .Unknown => p.band.edge(x, y, size, size, std.num.max(size / 6, 1), p.look.muted)
         .Badly => {
             let t = std.num.max(size / 4, 1)
             for i in 0..size - t + 1 {
-                p.band.fill(x + i, y + i, t, 1, ROSE)
-                p.band.fill(x + size - t - i, y + i, t, 1, ROSE)
+                p.band.fill(x + i, y + i, t, 1, p.look.bad)
+                p.band.fill(x + size - t - i, y + i, t, 1, p.look.bad)
             }
         }
     }
@@ -246,7 +248,7 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     // Squeezed until not even one row fits: nothing of it may land on its neighbors.
     if at.y + at.h < g.y + f.cell_h || at.x + at.w < g.x + f.cell_w {
         if p.screen.differs(slot, 1) && at.w > 0 && at.h > 0 {
-            p.band.wipe(at.w, at.h, INK)
+            p.band.wipe(at.w, at.h, p.look.ink)
             p.show(at.x, at.y)
         }
         slot += 1
@@ -259,8 +261,8 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     // Above the text: a line that says which pane hears the keyboard.
     let print: u64 = if several && mine { if a.focus { 2 } else { 3 } } else { 1 }
     if p.screen.differs(slot, print) {
-        p.band.wipe(at.w, g.y - at.y, INK)
-        if print > 1 { p.band.fill(0, 0, at.w, px(2.0, f.scale), if print == 2 { ACID } else { FAINT }) }
+        p.band.wipe(at.w, g.y - at.y, p.look.ink)
+        if print > 1 { p.band.fill(0, 0, at.w, px(2.0, f.scale), if print == 2 { p.look.live } else { p.look.faint }) }
         p.show(at.x, at.y)
     }
     slot += 1
@@ -286,7 +288,7 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     // Below it, and the bar that says how far back this is.
     let end = g.y + rows * f.cell_h
     if p.screen.differs(slot, 1) && at.y + at.h > end {
-        p.band.wipe(at.w, at.y + at.h - end, INK)
+        p.band.wipe(at.w, at.y + at.h - end, p.look.ink)
         p.show(at.x, end)
     }
     slot += 1
@@ -294,11 +296,11 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     let bar = if up == 0 { 0 } else { with(total, up) }
     if p.screen.differs(slot, bar) {
         let (tall, wide) = (end - g.y, px(3.0, f.scale))
-        p.band.wipe(wide, tall, INK)
+        p.band.wipe(wide, tall, p.look.ink)
         if up > 0 {
             let size = std.num.max(tall * g.rows / total, px(24.0, f.scale))
             let y = (tall - std.num.min(size, tall)) * (total - g.rows - up) / std.num.max(total - g.rows, 1)
-            p.band.fill(0, y, wide, size, FAINT)
+            p.band.fill(0, y, wide, size, p.look.faint)
         }
         p.show(at.x + at.w - wide - px(3.0, f.scale), g.y)
     }
@@ -339,21 +341,21 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
     let f = a.frame
     let (cw, ch, left) = (f.cell_w, f.cell_h, how.g.x - how.at.x)
     let t = std.num.max(ch / 17, 1)
-    p.band.wipe(how.at.w, ch, INK)
-    for b in s.bg_spans { p.band.fill(left + b.start_col * cw, 0, (std.num.min(b.end_col, how.g.cols) - std.num.min(b.start_col, how.g.cols)) * cw, ch, a.ink(how.pane, b.color, INK)) }
-    for r in s.runs { if r.style.has_attr(REVERSE) { p.band.fill(left + r.start_col * cw, 0, (r.end_col - r.start_col) * cw, ch, a.ink(how.pane, r.style.fg(), PAPER)) } }
-    if how.picked is .Some((from, to)) { p.band.fill(left + from * cw, 0, (to - from) * cw, ch, PICKED) }
+    p.band.wipe(how.at.w, ch, p.look.ink)
+    for b in s.bg_spans { p.band.fill(left + b.start_col * cw, 0, (std.num.min(b.end_col, how.g.cols) - std.num.min(b.start_col, how.g.cols)) * cw, ch, a.ink(how.pane, b.color, p.look.ink)) }
+    for r in s.runs { if r.style.has_attr(REVERSE) { p.band.fill(left + r.start_col * cw, 0, (r.end_col - r.start_col) * cw, ch, a.ink(how.pane, r.style.fg(), p.look.paper)) } }
+    if how.picked is .Some((from, to)) { p.band.fill(left + from * cw, 0, (to - from) * cw, ch, p.look.picked) }
     let here: Option<(u64, u64)> = .None
     if mine { if a.bar is .Find { hits, at: k, .. } { for h in hits { if h.abs_row == a.panes[how.pane].top() + how.r {
         let end = std.num.min(h.end_col, how.g.cols)
         if h == hits[k] { here = .Some((h.start_col, end)) }
-        p.band.fill(left + h.start_col * cw, 0, (std.num.max(end, h.start_col) - h.start_col) * cw, ch, if h == hits[k] { HIT_HERE } else { HIT })
+        p.band.fill(left + h.start_col * cw, 0, (std.num.max(end, h.start_col) - h.start_col) * cw, ch, if h == hits[k] { p.look.live } else { p.look.hit })
     } } } }
     let block: Option<u64> = if how.cursor is .Some((c, .Solid(.Block))) { .Some(c) } else { .None }
-    if block is .Some(c) { p.band.fill(left + c * cw, 0, cw, ch, ACID) }
+    if block is .Some(c) { p.band.fill(left + c * cw, 0, cw, ch, p.look.live) }
     for r in s.runs {
-        let ink = if r.style.has_attr(REVERSE) { a.ink(how.pane, r.style.bg(), INK) } else { a.ink(how.pane, r.style.fg(), PAPER) }
-        if r.style.has_attr(DIM) { ink = mix(ink, INK, 150) }
+        let ink = if r.style.has_attr(REVERSE) { a.ink(how.pane, r.style.bg(), p.look.ink) } else { a.ink(how.pane, r.style.fg(), p.look.paper) }
+        if r.style.has_attr(DIM) { ink = mix(ink, p.look.ink, 150) }
         let look = (if r.style.has_attr(HEAVY) { 1 } else { 0 }) + (if r.style.has_attr(ITALIC) { 2 } else { 0 })
         if !r.style.has_attr(HIDDEN) {
             let c = r.start_col
@@ -362,7 +364,7 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
                 let one = if r.pinned { letter_at(a.panes[how.pane].term, how.r, c) } else { r.text[c - r.start_col..c - r.start_col + 1].clone() }
                 if !one.is_empty() && one != " " {
                     let k = p.letters.find(one, look, cells)
-                    p.band.stamp(p.letters.pic(k), left + c * cw, 0, cells * cw, if block == .Some(c) || inside(here, c) { INK } else { ink })
+                    p.band.stamp(p.letters.pic(k), left + c * cw, 0, cells * cw, if block == .Some(c) || inside(here, c) { p.look.ink } else { ink })
                 }
                 c += cells
             }
@@ -373,14 +375,14 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
         if r.style.has_attr(STRUCK) { p.band.fill(x, ch / 2, wide, t, ink) }
         if r.style.has_attr(OVER) { p.band.fill(x, 0, wide, t, ink) }
     }
-    if how.link is .Some((from, to)) { p.band.fill(left + from * cw, ch - t * 2, (to - from) * cw, t, ACID) }
+    if how.link is .Some((from, to)) { p.band.fill(left + from * cw, ch - t * 2, (to - from) * cw, t, p.look.live) }
     if how.cursor is .Some((c, point)) {
         let x = left + c * cw
         match point {
             .Solid(.Block) => ()
-            .Solid(.Bar) => p.band.fill(x, 0, px(2.0, f.scale), ch, ACID)
-            .Solid(.Underline) => p.band.fill(x, ch - px(2.0, f.scale), cw, px(2.0, f.scale), ACID)
-            .Hollow => p.band.edge(x, 0, cw, ch, px(1.0, f.scale), MUTED)
+            .Solid(.Bar) => p.band.fill(x, 0, px(2.0, f.scale), ch, p.look.live)
+            .Solid(.Underline) => p.band.fill(x, ch - px(2.0, f.scale), cw, px(2.0, f.scale), p.look.live)
+            .Hollow => p.band.edge(x, 0, cw, ch, px(1.0, f.scale), p.look.muted)
         }
         let words = a.panes[how.pane].composing
         if !words.is_empty() { p.compose(words, x, cw, ch, t) }
@@ -400,10 +402,10 @@ priv fn Press.compose(mut p: Press, words: str, from: u64, cw: u64, ch: u64, t: 
         let to = std.text.next_grapheme(words, i)
         let one = words[i..to].clone()
         let cells = std.num.max(std.text.grapheme_width(one), 1)
-        p.band.fill(x, 0, cells * cw, ch, PLATE)
+        p.band.fill(x, 0, cells * cw, ch, p.look.plate)
         let k = p.letters.find(one, 0, cells)
-        p.band.stamp(p.letters.pic(k), x, 0, cells * cw, PAPER)
-        p.band.fill(x, ch - t, cells * cw, t, ACID)
+        p.band.stamp(p.letters.pic(k), x, 0, cells * cw, p.look.paper)
+        p.band.fill(x, ch - t, cells * cw, t, p.look.live)
         x += cells * cw
         i = to
     }
