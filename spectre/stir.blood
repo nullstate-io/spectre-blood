@@ -1,0 +1,161 @@
+/// What moves in the picture. The app itself is always at once where it should be: nothing here delays a
+/// key or a letter, and all of it comes to rest within a second, after which nothing is drawn.
+namespace spectre
+
+/// What the cursor leaves behind, like in the icon: three bars, each slower, thinner and fainter.
+priv struct Ghost { x: motion.Value, y: motion.Value }
+
+const SLOW: [f32; 3] = [0.17, 0.27, 0.4]
+const THIN: [f32; 3] = [0.8, 0.5, 0.25]
+const THERE: [u32; 3] = [225, 170, 120]
+/// A jump right after a key is the person's own. Others, of a program that prints, leave nothing behind.
+const OWN: u64 = SECOND / 4
+/// How long a line, a word or a mark takes to arrive.
+const QUICK: u64 = SECOND / 5
+/// How long a new look takes to run down the window.
+const POUR: u64 = SECOND * 9 / 10
+
+pub struct Stir {
+    /// When the last picture was drawn.
+    last: u64
+    /// The pane the ghosts are in, and where the cursor was, in pixels.
+    pane: u64
+    was: (u64, u64)
+    ghosts: Vec<Ghost>
+    /// The chosen tab's left edge and width.
+    tab: motion.Value
+    wide: motion.Value
+    /// What was there last time, and since when it's something else.
+    focus: (u64, u64)
+    chip: (u64, u64)
+    pour: Option<u64>
+    /// Something isn't where it belongs yet.
+    pub moves: bool
+}
+
+pub fn Stir.new() -> Stir { Stir { last: 0, pane: 0, was: (0, 0), ghosts: [], tab: motion.rest(0.0), wide: motion.rest(0.0), focus: (0, 0), chip: (0, 0), pour: .None, moves: false } }
+
+/// A bar of color in the window, in pixels, and how much of it there is, out of 256.
+@derive(Copy, Eq, Show)
+pub struct Glow { pub x: u64, pub y: u64, pub w: u64, pub h: u64, pub part: u32 }
+
+/// Starts a picture. `fresh` when the window is laid out anew, and everything is simply where it is.
+pub fn Stir.begin(mut s: Stir, now: u64, fresh: bool) -> f32 {
+    let gone = if fresh || s.last == 0 { SECOND } else { now - std.num.min(s.last, now) }
+    s.last = now
+    s.moves = false
+    // After a pause the first step is a small one, or the start would be skipped.
+    if gone > SECOND / 20 { 1.0 / 120.0 } else { gone.to_f32() / SECOND.to_f32() }
+}
+
+/// The cursor is at `x`, `y` in this pane; it's `cw` wide. What it left behind, slowest last.
+pub fn Stir.follow(mut s: Stir, pane: u64, at: (u64, u64), cell: (u64, u64), own: bool, dt: f32) -> Vec<Glow> {
+    let ((x, y), (cw, ch)) = (at, cell)
+    let busy = false
+    for g in s.ghosts { if motion.moving(g.x) || motion.moving(g.y) { busy = true } }
+    let (wx, wy) = s.was
+    let far = std.num.max(x, wx) - std.num.min(x, wx) > cw * 2 || y != wy
+    if s.pane != pane || s.ghosts.is_empty() || !own && !busy || !far && !busy {
+        s.ghosts = []
+        for _ in 0..3 { s.ghosts.push(Ghost { x: motion.rest(x.to_f32()), y: motion.rest(y.to_f32()) }) }
+    }
+    s.pane = pane
+    s.was = at
+    let out: Vec<Glow> = []
+    for i in 0..3 {
+        let spring = motion.Spring { duration: SLOW[i], bounce: 0.0 }
+        motion.retarget(mut s.ghosts[i].x, x.to_f32())
+        motion.retarget(mut s.ghosts[i].y, y.to_f32())
+        let a = motion.advance(mut s.ghosts[i].x, spring, dt, 1.0)
+        let b = motion.advance(mut s.ghosts[i].y, spring, dt, 1.0)
+        if !a && !b { continue }
+        s.moves = true
+        let w = std.num.max((cw.to_f32() * THIN[i]).to_u64(), 1)
+        let (gx, gy) = (s.ghosts[i].x.x.max(0.0).round().to_u64(), s.ghosts[i].y.x.max(0.0).round().to_u64())
+        // Fades as it arrives, so it's never seen to stop.
+        let left = ((s.ghosts[i].x.x - x.to_f32()).abs() + (s.ghosts[i].y.x - y.to_f32()).abs()) / (cw * 3).to_f32()
+        out.push(Glow { x: gx + (cw - std.num.min(w, cw)) / 2, y: gy, w, h: ch, part: (THERE[i].to_f32() * left.min(1.0)).to_u32() })
+    }
+    out
+}
+
+/// Where the chosen tab is painted: its left edge and its width.
+pub fn Stir.slide(mut s: Stir, x: u64, w: u64, fresh: bool, dt: f32) -> (u64, u64) {
+    if fresh || s.wide.x == 0.0 {
+        s.tab = motion.rest(x.to_f32())
+        s.wide = motion.rest(w.to_f32())
+        return (x, w)
+    }
+    motion.retarget(mut s.tab, x.to_f32())
+    motion.retarget(mut s.wide, w.to_f32())
+    let a = motion.advance(mut s.tab, motion.SWIFT.enter, dt, 1.0)
+    let b = motion.advance(mut s.wide, motion.SWIFT.enter, dt, 1.0)
+    if a || b { s.moves = true }
+    (s.tab.x.max(0.0).round().to_u64(), s.wide.x.max(1.0).round().to_u64())
+}
+
+/// How much of something is there, from 0 to 1, that began at `since`.
+pub fn Stir.arrive(mut s: Stir, since: u64, how: motion.Ease) -> f32 {
+    if since == 0 || s.last >= since + QUICK { return 1.0 }
+    s.moves = true
+    motion.curve_window(s.last, since, QUICK, how)
+}
+
+/// The same for the line over the pane that has the keyboard, and for the filled word below. `calm` people
+/// get them at once.
+pub fn Stir.line(mut s: Stir, pane: u64, calm: bool) -> f32 {
+    if s.focus.0 != pane { s.focus = (pane, if s.focus.0 == 0 || calm { 0 } else { s.last }) }
+    s.arrive(s.focus.1, .QuintOut)
+}
+
+pub fn Stir.word(mut s: Stir, print: u64, calm: bool) -> f32 {
+    if s.chip.0 != print { s.chip = (print, if s.chip.0 == 0 || calm { 0 } else { s.last }) }
+    s.arrive(s.chip.1, .QuintOut)
+}
+
+pub fn Stir.start_pour(mut s: Stir) { s.pour = .Some(s.last) }
+
+/// How far a new look has come, from 0 to 1. None when it's all there.
+pub fn Stir.poured(mut s: Stir) -> Option<f32> {
+    let .Some(since) = s.pour else { return .None }
+    if s.last >= since + POUR {
+        s.pour = .None
+        return .None
+    }
+    s.moves = true
+    .Some(motion.curve_window(s.last, since, POUR, .QuadInOut))
+}
+
+/// For each column of the window: where the new look ends, and from where on its wet edge is. Blood is a
+/// sheet with drops running ahead of it; anything else comes down as a straight line.
+pub fn edges(w: u64, h: u64, scale: f64, far: f32, wet: bool) -> Vec<(u64, u64)> {
+    let out = Vec.with_capacity<(u64, u64)>(w)
+    let unit = scale.to_f32()
+    let long: f32 = if wet { h.to_f32() * 0.4 } else { 0.0 }
+    let thick: f32 = if wet { 46.0 * unit } else { 3.0 * unit }
+    let sway: f32 = if wet { 12.0 * unit } else { 0.0 }
+    let base = far * (h.to_f32() + thick + sway * 2.0) - sway
+    let (from, size, reach): (u64, u64, f32) = (0, 0, 0.0)
+    let n: u64 = 0
+    for x in 0..w {
+        if x >= from + size {
+            from = x
+            n += 1
+            let dice = std.hash.mix64(n * 7919)
+            size = px(7.0 + (dice % 13).to_f64(), scale)
+            // Every other one is a gap. Most drops stay short and a few run far ahead.
+            let luck = (dice >> 8 & 1023).to_f32() / 1023.0
+            reach = if n % 2 == 0 { 0.0 } else { size.to_f32() + luck * luck * luck * long }
+        }
+        let at = x.to_f32() / unit
+        let sheet = base + sway * (std.f32.sin(at * 0.021) * 0.6 + std.f32.sin(at * 0.057 + 2.0) * 0.4)
+        // Straight sides and a round end, longer the further it has come.
+        let half = size.to_f32() * 0.5
+        let off = (x - from).to_f32() + 0.5 - half
+        let drop = reach * std.f32.sqrt(far.min(1.0).max(0.0))
+        let round = half - std.f32.sqrt((half * half - off * off).max(0.0))
+        let end = sheet + (drop - round).max(0.0)
+        out.push((end.max(0.0).to_u64(), (sheet - thick * (0.55 + 0.45 * std.f32.sin(at * 0.033 + 1.0))).max(0.0).to_u64()))
+    }
+    out
+}

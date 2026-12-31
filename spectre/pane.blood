@@ -24,6 +24,8 @@ pub struct Pane {
     pub title: str = ""
     /// Counts changes to the colors, which `term` doesn't mark on its rows.
     pub paint: u64 = 0
+    /// When the last command was over.
+    pub ended: u64 = 0
     /// Being typed with an input method.
     pub composing: str = ""
     /// What the shell hasn't taken yet.
@@ -69,6 +71,7 @@ pub fn Pane.feed(mut p: Pane, bytes: [u8], now: u64, wall: i64) -> Vec<News> {
                 .CommandEnd { exit_code } => if p.job is .Running { since, .. } {
                     let (status, took) = (exit_code ?? 0, now - since)
                     p.job = .Done { status, took }
+                    p.ended = now
                     news.push(.Finished { status, took })
                 }
             }
@@ -105,6 +108,10 @@ pub fn Pane.reveal(mut p: Pane, row: u64) {
 pub fn Pane.step(mut p: Pane, back: bool) {
     let top = p.top()
     let row = if back { p.term.prev_prompt_row(top) } else { p.term.next_prompt_row(top) }
+    while row is .Some(r) {
+        if p.prompt_at(r) is .Some(_) { break }
+        row = if back { p.term.prev_prompt_row(r) } else { p.term.next_prompt_row(r) }
+    }
     let last = p.term.total_rows() - p.term.rows()
     if row is .Some(r) { p.term.scroll(.Delta((last - std.num.min(r, last)).to_i64() - p.term.viewport_offset().to_i64())) } else if !back { p.term.scroll(.Bottom) }
 }
@@ -129,8 +136,35 @@ priv fn Pane.prompt_at(p: Pane, row: u64) -> Option<u64> {
     }
     while p.term.prompt_mark_at(lo) is .Some(m) {
         if m.abs_row != row { return .None }
-        if m.phase is .Prompt { return .Some(lo) }
+        if m.phase is .Prompt { return if p.is_left_over(lo) { .None } else { .Some(lo) } }
         lo += 1
+    }
+    .None
+}
+
+/// Clearing the screen takes the words and leaves the marks. One is left over when something above it is
+/// newer, or when the shell hasn't come down to it again.
+priv fn Pane.is_left_over(p: Pane, i: u64) -> bool {
+    let (.Some(m), .Some(age)) = (p.term.prompt_mark_at(i), p.term.prompt_marks().sequence_at(i)) else { return true }
+    let rows = p.term.rows()
+    if !p.term.is_alt_screen() && m.abs_row > p.term.total_rows() - rows + p.term.cursor().row { return true }
+    let k = i
+    // Only what's on the screen is cleared, so there's no need to look further up than that.
+    while k > 0 {
+        k -= 1
+        let (.Some(o), .Some(n)) = (p.term.prompt_mark_at(k), p.term.prompt_marks().sequence_at(k)) else { return false }
+        if o.abs_row + rows < m.abs_row { return false }
+        if n > age { return true }
+    }
+    false
+}
+
+/// The row of the last command that's over.
+pub fn Pane.last_over(p: Pane) -> Option<u64> {
+    let before = p.term.total_rows()
+    while p.term.prev_prompt_row(before) is .Some(row) {
+        if p.mark(row) is .Some(.Well) | .Some(.Badly) { return .Some(row) }
+        before = row
     }
     .None
 }
@@ -142,6 +176,10 @@ pub fn Pane.output(p: Pane, row: u64) -> Option<vt.Selection> {
     let to = p.term.total_rows()
     let i = at + 1
     while p.term.prompt_mark_at(i) is .Some(m) {
+        if p.is_left_over(i) {
+            i += 1
+            continue
+        }
         if m.phase is .Prompt {
             to = m.abs_row
             break

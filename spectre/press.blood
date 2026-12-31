@@ -8,11 +8,16 @@ pub struct Press {
     screen: mac.Screen
     look: Look = RELAY
     band: Band
+    stir: Stir
+    /// The picture from before another look was put on, while that's still coming down.
+    old: Vec<u32> = []
+    dt: f32 = 0.0
     /// What the window was laid out like in the last picture.
     shape: u64 = 0
+    frame: u64 = 0
 }
 
-pub fn Press.new(move letters: mac.Type, move labels: mac.Type) -> Press { Press { letters: Letters.new(letters), labels: Letters.new(labels), screen: mac.Screen.new(), band: Band {} } }
+pub fn Press.new(move letters: mac.Type, move labels: mac.Type) -> Press { Press { letters: Letters.new(letters), labels: Letters.new(labels), screen: mac.Screen.new(), band: Band {}, stir: Stir.new() } }
 
 /// Letters in the sizes this screen and the person want. None when not even the spare font is there.
 pub fn Press.open(size: f64, scale: f64) -> Option<Press> needs { mac.Core } {
@@ -36,17 +41,31 @@ priv fn print_of(words: str) -> u64 { std.hash.xxh64(std.bytes.of_str(words), 7)
 priv fn with(print: u64, more: u64) -> u64 { std.hash.mix64(print ^ more.wrapping_mul(0x9e3779b97f4a7c15)) }
 
 /// Draws what changed and shows it. False when there was nothing to draw in.
-pub fn Press.draw(mut p: Press, mut a: App, w: mac.Window) -> bool needs { mac.Objc, mac.Core, Desk } {
+pub fn Press.draw(mut p: Press, mut a: App, w: mac.Window, now: u64) -> bool needs { mac.Objc, mac.Core, Desk } {
     let f = a.frame
+    let frame = print_of("${f.w} ${f.h} ${f.scale} ${f.cell_w} ${f.cell_h}")
+    let fresh = frame != p.frame
+    p.frame = frame
+    p.dt = p.stir.begin(now, fresh)
+    if p.look != LOOKS[a.look] {
+        if fresh || a.calm { p.old.clear() } else {
+            p.old = p.screen.keep()
+            p.stir.start_pour()
+        }
+    }
     p.look = LOOKS[a.look]
     p.screen.fit(f.w, f.h)
     if !p.screen.turn() { return false }
+    let far = p.stir.poured()
+    if far is .None || p.old.len() != f.w * f.h { p.old = [] }
     let shape = print_of("${f.w} ${f.h} ${f.scale} ${f.cell_w} ${f.cell_h} ${a.look}")
     for (id, at) in a.places.panes { shape = with(with(with(shape, id), at.x << 32 | at.y), at.w << 32 | at.h) }
     if shape != p.shape { p.screen.forget() }
     p.shape = shape
+    // What comes down goes over everything, so everything is drawn under it.
+    if !p.old.is_empty() { p.screen.forget() }
     let slot: u64 = 0
-    p.strip(a, mut slot)
+    p.strip(a, fresh, mut slot)
     p.status(a, mut slot)
     for (id, at) in a.places.panes.clone() { if a.pane_index(id) is .Some(i) { p.pane(mut a, i, at, mut slot) } }
     for s in a.places.seams {
@@ -56,9 +75,28 @@ pub fn Press.draw(mut p: Press, mut a: App, w: mac.Window) -> bool needs { mac.O
         }
         slot += 1
     }
+    if far is .Some(v) { p.pour(v, f.scale, a.look == 1) }
     w.present(p.screen, f.scale)
-    a.stale = false
+    a.stale = p.stir.moves
     true
+}
+
+/// The old picture below where the new look has come, and the wet edge between them.
+priv fn Press.pour(mut p: Press, far: f32, scale: f64, wet: bool) needs { mac.Core } {
+    let (w, h) = (p.screen.w, p.screen.h)
+    if p.old.len() != w * h { return }
+    let ends = edges(w, h, scale, far, wet)
+    let line: Vec<u32> = []
+    for y in 0..h {
+        p.screen.take(y, mut line)
+        for x in 0..w {
+            let (end, from) = ends[x]
+            if y >= end { line[x] = p.old[y * w + x] } else if y >= from { line[x] = p.look.live }
+        }
+        p.screen.put(0, y, w, line)
+    }
+    // It isn't what the prints say it is.
+    p.screen.forget()
 }
 
 priv fn Press.show(mut p: Press, x: u64, y: u64) needs { mac.Core } { p.screen.put(x, y, p.band.w, p.band.px) }
@@ -110,7 +148,7 @@ pub fn cut_front(words: str, room: u64) -> str {
 
 // The tabs
 
-priv fn Press.strip(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
+priv fn Press.strip(mut p: Press, a: App, fresh: bool, mut slot: u64) needs { mac.Core } {
     let names: Vec<str> = []
     let print = with(a.at, a.places.tabs.len())
     for i in 0..a.tabs.len() {
@@ -118,6 +156,9 @@ priv fn Press.strip(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
         print = with(with(print, print_of(names[i])), match a.tab_news(i) { .None => 0, .Some(true) => 1, .Some(false) => 2 })
         print = with(print, a.places.tabs[i].x << 32 | a.places.tabs[i].w)
     }
+    if a.at >= a.tabs.len() { return }
+    let (sx, sw) = p.stir.slide(a.places.tabs[a.at].x, a.places.tabs[a.at].w, fresh || a.calm, p.dt)
+    print = with(print, sx << 32 | sw)
     if p.screen.differs(slot, with(print, if a.focus { 1 } else { 2 })) {
         let s = a.frame.scale
         let (h, line) = (a.places.strip.h, px(1.0, s))
@@ -125,8 +166,13 @@ priv fn Press.strip(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
         p.band.fill(0, h - line, a.places.strip.w, line, p.look.rule)
         for i in 0..a.tabs.len() {
             let t = a.places.tabs[i]
-            let here = i == a.at
-            if here { p.band.fill(t.x, 0, t.w, h, if a.focus { p.look.live } else { p.look.muted }) } else { p.band.fill(t.x + t.w - line, 0, line, h, p.look.rule) }
+            p.band.fill(t.x + t.w - line, 0, line, h, p.look.rule)
+        }
+        p.band.fill(sx, 0, sw, h, if a.focus { p.look.live } else { p.look.muted })
+        for i in 0..a.tabs.len() {
+            let t = a.places.tabs[i]
+            // Dark letters where the color is, wherever it is by now.
+            let here = t.x + t.w / 2 >= sx && t.x + t.w / 2 < sx + sw
             let ink = if here { p.look.ink } else { p.look.muted }
             let x = p.say(t.x + px(12.0, s), "${i + 1}", BOLD, if here { p.look.ink } else { p.look.faint }) + p.labels.kind.cell_w
             let room = (std.num.max(t.x + t.w, x + px(12.0, s)) - x - px(12.0, s)) / p.labels.kind.cell_w
@@ -192,7 +238,9 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
             .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, p.look.asks, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
             .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, p.look.asks, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
         }
-        let print = with(with(print_of("$chip\n$words\n$right"), chip_ink.to_u64()), match went { .None => 0, .Some(.Well) => 1, .Some(.Badly) => 2, .Some(.Unknown) => 3 })
+        let come = if chip.is_empty() { p.stir.word(1, true) } else { p.stir.word(print_of(chip), a.calm) }
+        let chip_wide = (come.max(0.0) * (p.length(chip) + gap * 2).to_f32()).to_u64()
+        let print = with(with(print_of("$chip $chip_wide\n$words\n$right"), chip_ink.to_u64()), match went { .None => 0, .Some(.Well) => 1, .Some(.Badly) => 2, .Some(.Unknown) => 3 })
         if p.screen.differs(slot, print) {
             p.band.wipe(at.w, h, p.look.ink)
             p.band.fill(0, 0, at.w, line, p.look.rule)
@@ -201,6 +249,10 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
                 let wide = p.length(chip) + gap * 2
                 p.band.fill(0, 0, wide, h, chip_ink)
                 p.say(gap, chip, BOLD, p.look.ink)
+                if chip_wide < wide {
+                    p.band.fill(chip_wide, line, wide - chip_wide, h - line, p.look.ink)
+                    p.band.fill(chip_wide, 0, wide - chip_wide, line, p.look.rule)
+                }
                 x = wide + gap
             }
             let mark = px(7.0, s)
@@ -260,9 +312,10 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     let several = a.places.panes.len() > 1
     // Above the text: a line that says which pane hears the keyboard.
     let print: u64 = if several && mine { if a.focus { 2 } else { 3 } } else { 1 }
-    if p.screen.differs(slot, print) {
+    let long = if print > 1 { (p.stir.line(id, a.calm).max(0.0) * at.w.to_f32()).to_u64() } else { 0 }
+    if p.screen.differs(slot, with(print, long)) {
         p.band.wipe(at.w, g.y - at.y, p.look.ink)
-        if print > 1 { p.band.fill(0, 0, at.w, px(2.0, f.scale), if print == 2 { p.look.live } else { p.look.faint }) }
+        if print > 1 { p.band.fill(0, 0, long, px(2.0, f.scale), if print == 2 { p.look.live } else { p.look.faint }) }
         p.show(at.x, at.y)
     }
     slot += 1
@@ -270,16 +323,25 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     let common = with(with(a.panes[i].term.instance_id(), a.panes[i].paint), snap.size.cols)
     let picked: Option<(vt.AbsPoint, vt.AbsPoint)> = if a.panes[i].term.selection() is .Some(s) { .Some(s.ordered()) } else { .None }
     let rows = std.num.min(std.num.min(g.rows, snap.rows.len()), (at.y + at.h - g.y) / f.cell_h)
+    let glows: Vec<Glow> = []
+    if mine && snap.cursor is .Visible { row: cr, col, .. } {
+        let own = !a.calm && a.focus && a.keyed != 0 && p.stir.last < a.keyed + OWN
+        glows = p.stir.follow(id, (g.x + std.num.min(col, g.cols - 1) * f.cell_w, g.y + cr * f.cell_h), (f.cell_w, f.cell_h), own, p.dt)
+    }
+    let pop: f32 = if a.calm { 1.0 } else { p.stir.arrive(a.panes[i].ended, .BackOut) }
+    let over: Option<u64> = if pop == 1.0 { .None } else { a.panes[i].last_over() }
     for r in 0..rows {
         let row = top + r
-        let how = Row { pane: i, at, g, r, picked: .None, link: .None, cursor: .None, mark: a.panes[i].mark(row) }
+        let how = Row { pane: i, at, g, r, picked: .None, link: .None, cursor: .None, mark: a.panes[i].mark(row), glows: [], size: px(6.0, f.scale) }
+        if over == .Some(row) { how.size = std.num.max((how.size.to_f32() * pop.max(0.0)).round().to_u64(), 1) }
+        for b in glows { if b.y < g.y + (r + 1) * f.cell_h && b.y + b.h > g.y + r * f.cell_h { how.glows.push(b) } }
         if picked is .Some((from, to)) { how.picked = part(from, to, row, g.cols) }
         if a.link is .Some(l) { if l.pane == id { how.link = part(l.piece.from, l.piece.to, row, g.cols) } }
         if snap.cursor is .Visible { row: cr, col, shape, .. } { if cr == r && a.panes[i].life is .Running {
             how.cursor = .Some((std.num.min(col, g.cols - 1), if mine && a.focus && a.bar is .Status { Point.Solid(shape) } else { .Hollow }))
         } }
         let look = with(common, with(snap.rows[r].key.id.raw(), snap.rows[r].key.gen.raw().to_u64()))
-        look = with(look, print_of("${how.picked} ${how.link} ${how.cursor} ${how.mark}"))
+        look = with(look, print_of("${how.picked} ${how.link} ${how.cursor} ${how.mark} ${how.size} ${how.glows}"))
         if how.cursor is .Some(_) { look = with(look, print_of(a.panes[i].composing)) }
         if mine { if a.bar is .Find { hits, at: k, .. } { for h in hits { if h.abs_row == row { look = with(look, h.start_col << 32 | h.end_col | (if hits[k] == h { 1 << 63 } else { 0 })) } } } }
         if p.screen.differs(slot, look) { p.row(a, snap.rows[r], how, mine) }
@@ -325,6 +387,9 @@ priv struct Row {
     link: Option<(u64, u64)>
     cursor: Option<(u64, Point)>
     mark: Option<Went>
+    /// How big the mark is, and what the cursor left behind here.
+    size: u64
+    glows: Vec<Glow>
 }
 
 /// The columns of `row` between two points.
@@ -351,6 +416,11 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
         if h == hits[k] { here = .Some((h.start_col, end)) }
         p.band.fill(left + h.start_col * cw, 0, (std.num.max(end, h.start_col) - h.start_col) * cw, ch, if h == hits[k] { p.look.live } else { p.look.hit })
     } } } }
+    let y = how.g.y + how.r * ch
+    for b in how.glows {
+        let (from, to) = (std.num.max(b.y, y), std.num.min(b.y + b.h, y + ch))
+        p.band.tint(b.x - std.num.min(how.at.x, b.x), from - y, b.w, to - from, p.look.trail, b.part)
+    }
     let block: Option<u64> = if how.cursor is .Some((c, .Solid(.Block))) { .Some(c) } else { .None }
     if block is .Some(c) { p.band.fill(left + c * cw, 0, cw, ch, p.look.live) }
     for r in s.runs {
@@ -388,7 +458,7 @@ priv fn Press.row(mut p: Press, a: App, s: vt.RowSnapshot, how: Row, mine: bool)
         if !words.is_empty() { p.compose(words, x, cw, ch, t) }
     }
     if how.mark is .Some(went) {
-        let size = px(6.0, f.scale)
+        let size = std.num.min(how.size, left)
         p.mark((left - size) / 2, (ch - size) / 2, size, went)
     }
     p.show(how.at.x, how.g.y + how.r * ch)

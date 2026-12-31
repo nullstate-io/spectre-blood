@@ -1,6 +1,22 @@
 # Spectre
 
-A terminal for the Mac, written in Blood. `DESIGN.md` says what it is and why.
+A small, free terminal for the Mac, written in [Blood](https://github.com/anomalyco/blood). `DESIGN.md`
+says what it is and why.
+
+![Spectre in the Relay look](pictures/relay.png)
+![Spectre in the Blood look](pictures/blood.png)
+
+- Tabs, splits and Find.
+- A mark beside each command says if it worked (zsh). ⇧⌘C copies what the last one printed.
+- It asks before a paste that would run something, and before closing what's still running.
+- A link shows where it goes before it opens.
+- Two looks, Relay and Blood, in the View menu.
+- No account, no telemetry, and it never goes online by itself.
+
+## Get it
+
+Download the zip from Releases, open it, and drag Spectre into Applications. It needs a Mac with Apple
+silicon. It's built for macOS 15 and later, and has only been run on macOS 27. It doesn't update itself.
 
 ## Build
 
@@ -54,3 +70,7 @@ Measured on 2026-12-31 on an M5 Max, in the installed app unless it says otherwi
 - Marks beside commands in shells other than zsh, unless the shell sends OSC 133 by itself.
 - Find doesn't see a word that is cut in two by the end of a line.
 - Settings. The size of the letters is remembered; the rest is as it is.
+
+## License
+
+MIT, see `LICENSE`. Blood's own library is part of the program; its notices are in `notices/`.

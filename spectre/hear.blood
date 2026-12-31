@@ -3,6 +3,7 @@ namespace spectre
 
 pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clock } {
     if a.done { return }
+    if e is .Key { .. } | .Typed(_) | .Menu(_) { a.keyed = std.sys.Clock.now() }
     match move e {
         .Key { code, bare, text, mods, again } => a.key(code, bare, text, mods, again)
         .Typed(t) => a.typed(t)

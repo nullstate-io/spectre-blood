@@ -19,6 +19,12 @@ pub fn Band.fill(mut b: Band, x: u64, y: u64, w: u64, h: u64, ink: u32) {
     }
 }
 
+/// Colors what's there, `part` out of 256.
+pub fn Band.tint(mut b: Band, x: u64, y: u64, w: u64, h: u64, ink: u32, part: u32) {
+    let to = std.num.min(x + w, b.w)
+    for row in y..std.num.min(y + h, b.h) { for i in row * b.w + std.num.min(x, to)..row * b.w + to { b.px[i] = mix(ink, b.px[i], part) } }
+}
+
 /// The outline of a box, `t` thick and inside of it.
 pub fn Band.edge(mut b: Band, x: u64, y: u64, w: u64, h: u64, t: u64, ink: u32) {
     b.fill(x, y, w, t, ink)

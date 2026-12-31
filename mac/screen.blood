@@ -76,6 +76,26 @@ pub fn Screen.put(s: Screen, x: u64, y: u64, wide: u64, pixels: [u32]) needs { C
     }
 }
 
+/// One row of the picture as it is now.
+pub fn Screen.take(s: Screen, y: u64, mut into: Vec<u32>) needs { Core } {
+    while into.len() < s.w { into.push(0) }
+    let surface = s.pages[s.at].surface
+    let _ = Core.copy_out(mut into, Core.start(surface) + y * Core.stride(surface), s.w * 4)
+}
+
+/// The whole picture that's being shown. Empty when there's none yet.
+pub fn Screen.keep(s: Screen) -> Vec<u32> needs { Core } {
+    let out: Vec<u32> = []
+    if s.pages.is_empty() || !s.lock() { return out }
+    let line: Vec<u32> = []
+    for y in 0..s.h {
+        s.take(y, mut line)
+        out.append_cloned(line)
+    }
+    let _ = Core.unlock(s.pages[s.at].surface, 0, 0)
+    out
+}
+
 /// Shows what was drawn since `turn`.
 pub fn Window.present(w: Window, s: Screen, scale: f64) needs { Objc, Core } {
     let surface = s.pages[s.at].surface

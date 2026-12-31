@@ -36,6 +36,9 @@ pub fn open(link: str) -> bool needs { Objc, Core } {
 /// Keeps other apps from reading the keyboard, for as long as a password is typed.
 pub fn guard_keys(on: bool) needs { Core } { let _ = if on { Core.guard_keys() } else { Core.unguard_keys() } }
 
+/// Whether the person asked the Mac for less motion.
+pub fn is_calm() -> bool needs { Objc } { Objc.is(Objc.get(Objc.class(c"NSWorkspace"), Objc.sel(c"sharedWorkspace")), Objc.sel(c"accessibilityDisplayShouldReduceMotion")) }
+
 /// A number the Mac keeps between runs. 0 when it was never set.
 pub fn kept(name: str) -> f64 needs { Objc, Core } {
     let s = given(name)

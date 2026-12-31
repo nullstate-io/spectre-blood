@@ -50,6 +50,10 @@ pub struct App {
     /// Which of `LOOKS` it wears.
     pub look: u64 = 0
     pub focus: bool = true
+    /// The person asked the Mac for less motion.
+    pub calm: bool = false
+    /// When a key was last pressed.
+    pub keyed: u64 = 0
     /// Under the pointer, while ⌘ is held.
     pub link: Option<Link> = .None
     pub grip: Grip = .Nothing

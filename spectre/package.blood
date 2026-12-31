@@ -8,6 +8,7 @@ Package {
     deps: [
         Dep { name: "mac", allow_ffi: true }
         Dep { name: "vt", source: .Blood }
+        Dep { name: "motion", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
     ]
 }

@@ -35,6 +35,7 @@ pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, p
     if look >= 1.0 && look < LOOKS.len().to_f64() { app.look = look.to_u64() }
     // The window says so when it gets the keyboard. A rehearsal never does and acts as if.
     app.focus = quiet
+    app.calm = mac.is_calm()
     app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     let whole = std.hot.box_new(Whole { app, press, window, size, quiet })
     window.tell(whole)
@@ -84,6 +85,7 @@ pub fn turn(whole: u64, move e: Option<mac.Event>) needs { mac.Objc, mac.Core, m
     provide { Shells.Real(w), Desk.Real(w) } {
         all.fit()
         if all.app.tabs.is_empty() && !all.app.done { all.app.new_tab() }
+        if e is .Some(.Focus(_)) { all.app.calm = mac.is_calm() }
         if e is .Some(_) { if move e is .Some(what) { all.app.hear(what) } }
         all.fit()
         all.app.hear_shells()
@@ -92,7 +94,7 @@ pub fn turn(whole: u64, move e: Option<mac.Event>) needs { mac.Objc, mac.Core, m
             // What can't be seen isn't drawn; coming back into view is an event of its own.
             if !w.is_seen() && !all.quiet && all.drawn != 0 { all.app.stale = false } else {
                 // Also when the Mac had no memory for a picture: it's tried again, but not at once.
-                let _ = all.press.draw(mut all.app, w)
+                let _ = all.press.draw(mut all.app, w, now)
                 all.drawn = now
             }
         }
