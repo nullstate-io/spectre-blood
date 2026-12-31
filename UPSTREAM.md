@@ -1,6 +1,6 @@
 # Gaps and rough spots in Blood 0.0.28
 
-Met while building Spectre on macOS. Nothing here has been posted anywhere.
+Met while building Spectre on macOS.
 
 1. **`vt`: `Terminal.grapheme_at` is empty for ordinary letters.** It answers only for cells that hold
    several scalars, so a renderer that asks it for `é` draws nothing. `letter_at` in `spectre/pane.blood`

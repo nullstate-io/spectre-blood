@@ -22,18 +22,24 @@ silicon. It's built for macOS 15 and later, and has only been run on macOS 27. I
 
 ## Build
 
+This needs [Blood](https://github.com/anomalyco/blood) 0.0.28 and Xcode's command line tools.
+
 ```sh
 blood pkg fetch
 blood test
 blood build spectre.main --opt z --lto full --strip-blame -o build/spectre
 blood build spectre.pack.main -o build/pack && ./build/pack
-codesign --force --options runtime --entitlements build/may.plist --sign "Apple Development" build/Spectre.app
+codesign --force --options runtime --entitlements build/may.plist --sign - build/Spectre.app
 ```
+
+`--sign -` is enough for the Mac it was built on. With a certificate of your own, name that instead, and
+macOS remembers what you allowed from one build to the next.
 
 ## Release
 
 Xcode's own sign-in does the signing and the sending, so the release certificate doesn't have to be on
-this Mac. Use `export.plist` in place of `upload.plist` to sign without sending.
+this Mac. Use `export.plist` in place of `upload.plist` to sign without sending. `TEAM` in
+`spectre/pack.blood` is ours; put in your own.
 
 ```sh
 ditto build/Spectre.app build/Spectre.xcarchive/Products/Applications/Spectre.app
@@ -71,7 +77,7 @@ Measured on 2026-12-31 on an M5 Max, in the installed app unless it says otherwi
 - Pictures inside the terminal (Kitty and Sixel). The bytes are understood and nothing is drawn.
 - Marks beside commands in shells other than zsh, unless the shell sends OSC 133 by itself.
 - Find doesn't see a word that is cut in two by the end of a line.
-- Settings. The size of the letters is remembered; the rest is as it is.
+- Settings. The size of the letters and the look are remembered; the rest is as it is.
 
 ## License
 

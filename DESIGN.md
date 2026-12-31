@@ -59,6 +59,7 @@ are kept as small pictures.
 | `std` | the language's library |
 | `vt` (Blood's) | what the shell's bytes mean. Complete, tested, pure Blood |
 | `pty` (Blood's) | starting a shell. Contains one C file, because `fork` needs it |
+| `motion` (Blood's) | the springs and curves of what moves |
 | `mac` (ours) | the window, keys, letters and the clipboard, through Apple's frameworks |
 
 No helper programs, no Objective-C of ours, and no third-party code but what is inside Blood's own
@@ -71,7 +72,7 @@ to. No processor time when idle.
 
 ## Look
 
-Relay. Ink ground, paper text, square corners, one-pixel rules, Berkeley Mono, acid for what's chosen or
+Two looks, Relay and Blood, that share everything but their colors. Relay: ink ground, paper text, square corners, one-pixel rules, Berkeley Mono, acid for what's chosen or
 went well. State is always a word or a shape as well as a color. No artwork behind the text: the owner had it
 removed from Terminal.
 
