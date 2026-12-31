@@ -225,7 +225,7 @@ pub fn App.tell_focus(mut a: App) needs { Shells } {
     if now == a.told { return }
     for (id, on) in [(a.told, false), (now, true)] { if id is .Some(p) { if a.pane_index(p) is .Some(i) {
         let b = a.panes[i].term.encode_focus(on)
-        if b.len() > 0 && !(Shells.front(a.panes[i].shell) is .Prompt) { a.send(i, b.view_of()) }
+        if b.len() > 0 && !(a.front(i) is .Prompt) { a.send(i, b.view_of()) }
     } } }
     a.told = now
 }
@@ -257,7 +257,7 @@ pub fn App.running(a: App, ids: [u64]) -> u64 needs { Shells } {
 /// A shell that was replaced, as by `exec zsh`, never says that its last command is over. Waiting for a key
 /// at its prompt says so too.
 pub fn App.is_busy(a: App, i: u64) -> bool needs { Shells } {
-    match Shells.front(a.panes[i].shell) {
+    match a.front(i) {
         .Command { .. } => true
         .Prompt => a.panes[i].term.is_alt_screen()
         .Shell => a.panes[i].job is .Running { .. }
@@ -330,6 +330,11 @@ pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } 
 
 // Shells
 
+/// Who has the line of a pane. When its shell has ended nobody does, and there's nothing left to ask.
+pub fn App.front(a: App, i: u64) -> Front needs { Shells } { if a.panes[i].life is .Running { Shells.front(a.panes[i].shell) } else { .Shell } }
+
+pub fn App.name_in(a: App, i: u64) -> str needs { Shells } { if a.panes[i].life is .Running { Shells.name(a.panes[i].shell) } else { "" } }
+
 /// Gives a pane's shell some bytes, now or as soon as it takes them.
 pub fn App.send(mut a: App, i: u64, bytes: [u8]) needs { Shells } {
     if bytes.is_empty() || !(a.panes[i].life is .Running) { return }
@@ -401,9 +406,9 @@ priv fn App.answer(mut a: App, i: u64) needs { Shells } {
     if a.panes[i].answers.is_empty() { return }
     let said = std.mem.replace(mut a.panes[i].answers, [])
     if !(a.panes[i].life is .Running) || a.panes[i].outbox.len() + said.len() > OWED { return }
-    let goes = match Shells.front(a.panes[i].shell) {
+    let goes = match a.front(i) {
         // A program that hides a shell passes on what it gets, and a color spells a path: `rgb:12/34/56`.
-        .Command { keys } => keys && (is_numbers(said) || !hides_shell(Shells.name(a.panes[i].shell)))
+        .Command { keys } => keys && (is_numbers(said) || !hides_shell(a.name_in(i)))
         // A shell asks as well. It gets what's only numbers.
         .Prompt => is_numbers(said)
         .Shell => false
@@ -432,9 +437,9 @@ priv fn App.heard(mut a: App, i: u64, bytes: [u8], now: u64) needs { Shells, Des
     let news = a.panes[i].feed(bytes, now, std.sys.Clock.wall().ns / 1_000_000_000)
     a.answer(i)
     // Only the shell knows where it is, and it's silent while something else runs.
-    if a.panes[i].place != place && Shells.front(a.panes[i].shell) is .Command { .. } { a.panes[i].place = place }
+    if a.panes[i].place != place && a.front(i) is .Command { .. } { a.panes[i].place = place }
     if shown { a.stale = true }
-    if a.panes[i].job is .Running { since, .. } { if now > since + SECOND && Shells.front(a.panes[i].shell) is .Prompt && !a.panes[i].term.is_alt_screen() { a.panes[i].job = .Idle } }
+    if a.panes[i].job is .Running { since, .. } { if now > since + SECOND && a.front(i) is .Prompt && !a.panes[i].term.is_alt_screen() { a.panes[i].job = .Idle } }
     for n in news {
         if n is .Finished { status, took } { if !shown { a.panes[i].news = .Some(status == 0) } else if !a.focus && took >= LONG { Desk.call() } }
         if n is .Bell { if !a.focus { Desk.call() } else if !shown { a.panes[i].news = .Some(a.panes[i].news ?? true) } }
@@ -487,6 +492,8 @@ pub fn App.wait(a: App, now: u64, drawn: u64) -> Option<u64> {
     let by: Option<u64> = .None
     if a.stale { by = .Some(std.num.max(a.due(drawn), now)) }
     if a.grip is .Text { y, pane, .. } { if a.outside(pane, y) != 0 { by = .Some(std.num.min(by ?? now + SECOND / 25, now + SECOND / 25)) } }
+    // Nothing says when a shell that was closed is over, so it's asked.
+    if !a.leaving.is_empty() { by = .Some(std.num.min(by ?? now + SECOND / 4, now + SECOND / 4)) }
     let .Some(t) = by else { return .None }
     .Some(if t <= now { 0 } else { (t - now) / 1_000_000 + 1 })
 }

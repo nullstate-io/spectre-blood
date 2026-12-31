@@ -146,7 +146,7 @@ priv fn App.paste(mut a: App, move text: str) needs { Shells } {
     let .Some(i) = a.here() else { return }
     // To a shell a lone Return is the end of a line as well.
     let safe = harmless(text).replace("\r\n", "\n").replace("\r", "\n")
-    let asks = !a.panes[i].term.modes().bracketed_paste || !takes_lines(Shells.name(a.panes[i].shell))
+    let asks = !a.panes[i].term.modes().bracketed_paste || !takes_lines(a.name_in(i))
     let lines: u64 = 1
     for k in 0..safe.len() { if safe.byte(k) == '\n' && k + 1 < safe.len() { lines += 1 } }
     if asks && safe.contains("\n") { a.bar = .Paste { text: safe, lines } } else { a.paste_now(i, safe) }
@@ -297,7 +297,7 @@ pub fn App.outside(a: App, id: u64, y: f64) -> i64 {
 /// Tells the program in a pane about the pointer. False when it doesn't want to know, or when shift says
 /// that it's not for the program.
 /// What was left on by something that has ended isn't meant for the shell at its prompt.
-priv fn App.has_mouse(a: App, i: u64) -> bool needs { Shells } { !(a.panes[i].term.modes().mouse_tracking is .None) && !(Shells.front(a.panes[i].shell) is .Prompt) }
+priv fn App.has_mouse(a: App, i: u64) -> bool needs { Shells } { a.panes[i].life is .Running && !(a.panes[i].term.modes().mouse_tracking is .None) && !(a.front(i) is .Prompt) }
 
 priv fn App.tell(mut a: App, i: u64, x: f64, y: f64, button: vt.MouseButton, action: vt.MouseAction, mods: mac.Mods) -> bool needs { Shells } {
     if mods.shift || a.asks() || !a.has_mouse(i) { return false }
@@ -433,7 +433,7 @@ priv fn App.wheel(mut a: App, px_: f64, py: f64, lines: f64, fine: bool, mods: m
     let m = a.panes[i].term.modes()
     // Programs such as `less` hear arrow keys, which `vt` sends three at a time.
     let mouse = a.has_mouse(i)
-    let keys = m.screen is .Alternate && (mods.shift || m.mouse_tracking is .None) && !(Shells.front(a.panes[i].shell) is .Prompt)
+    let keys = m.screen is .Alternate && (mods.shift || m.mouse_tracking is .None) && a.panes[i].life is .Running && !(a.front(i) is .Prompt)
     let step = if keys { 3.0 } else { 1.0 }
     let whole = (sum / step).trunc()
     a.panes[i].scrolled = sum - whole * step

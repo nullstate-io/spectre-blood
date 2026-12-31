@@ -13,6 +13,7 @@
 - A login elsewhere can't choose the folder of a new tab. Floods can't hold up the keyboard or fill the memory.
 - With About open, typing goes to About. A held key repeats. Output goes on while a menu is open. Half-finished
   letters of an input method are typed or dropped, and never land in another pane.
+- A pane whose shell ended at once stays readable, and touching it no longer ends the app.
 - Closing a tab ends what a closing window ends and no more. Jobs left running on purpose go on, and a shell
   that takes long to end isn't cut short.
 - ^C and the like work on keyboards with other alphabets. Option and shift together, F13 to F20, Clear and the

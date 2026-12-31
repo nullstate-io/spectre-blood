@@ -67,8 +67,15 @@ priv layer Shells.Fake(book: u64): Shells {
     fn is_asking_password(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.asks } }
     fn listen(_s: Shell, _writable: bool) {}
     fn hang_up(s: Shell) { std.hot.with_box_mut(book) { mut b: Book => b.hung[s.raw] = true } }
-    fn front(_s: Shell) -> Front { std.hot.with_box(book) { b: Book => if b.busy { Front.Command { keys: b.keys } } else if b.prompt { .Prompt } else { .Shell } } }
-    fn name(_s: Shell) -> str { called(book) }
+    fn front(s: Shell) -> Front {
+        // One that's over is nobody's, and asking it ends the app.
+        assert !is_buried(book, s)
+        std.hot.with_box(book) { b: Book => if b.busy { Front.Command { keys: b.keys } } else if b.prompt { .Prompt } else { .Shell } }
+    }
+    fn name(s: Shell) -> str {
+        assert !is_buried(book, s)
+        called(book)
+    }
     fn over(s: Shell) -> Over { std.hot.with_box_mut(book) { mut b: Book => {
         if !b.gone[s.raw] && !b.hung[s.raw] { return .Not }
         if b.slow > 0 {
@@ -97,6 +104,8 @@ priv layer Desk.Fake(book: u64): Desk {
     fn keep_look(_n: u64) {}
     fn drop_letters() { std.hot.with_box_mut(book) { mut b: Book => b.dropped += 1 } }
 }
+
+priv fn is_buried(book: u64, s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.buried[s.raw] } }
 
 priv fn called(book: u64) -> str {
     std.hot.with_box(book) { b: Book => b.name.clone() }
@@ -514,13 +523,16 @@ test "a shell that takes long to end isn't hurried, and the app doesn't wait for
         a.act(.NewTab)
         a.act(.Close)
         a.stale = false
-        assert a.wait(0, 0) is .None
+        // Nobody says when it is over, so it is asked now and then.
+        assert a.wait(0, 0) is .Some(ms) && ms > 200
         for _ in 0..3 {
             a.hear_shells()
             assert std.hot.with_box(book) { b: Book => !b.buried[1] }
         }
         a.hear_shells()
         assert std.hot.with_box(book) { b: Book => b.buried[1] }
+        a.stale = false
+        assert a.wait(0, 0) is .None
     }
 }
 
@@ -845,5 +857,29 @@ test "closing a pane drops the letters that weren't finished in it" {
         a.act(.Close)
         assert std.hot.with_box(book) { b: Book => b.dropped == 1 }
         for p in a.panes { assert p.composing == "" }
+    }
+}
+
+test "a pane whose shell is over asks it nothing, whatever it left on" {
+    let book = std.hot.box_new(Book { status: 3, board: "a\nb" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = many(book)
+        let g = a.grid_of(a.panes[0].id) ?? Grid { x: 0, y: 0, cols: 1, rows: 1 }
+        let (x, y) = ((g.x + 20).to_f64() / 2.0, (g.y + 5).to_f64() / 2.0)
+        change(book, 0, "\x1b[?2004h\x1b[?1003h\x1b[?1004h\x1b[?1049h")
+        a.hear_shells()
+        std.hot.with_box_mut(book) { mut b: Book => b.gone[0] = true }
+        a.hear_shells()
+        assert a.panes.len() == 1 && a.panes[0].life is .Ended { .. } && is_buried(book, Shell { raw: 0 })
+        a.hear(.Moved { x, y, mods: mac.Mods {} })
+        a.hear(.Down { x, y, button: .Left, clicks: 1, mods: mac.Mods {} })
+        a.hear(.Up { x, y, button: .Left, mods: mac.Mods {} })
+        a.hear(.Scrolled { x, y, lines: 3.0, fine: false, mods: mac.Mods {} })
+        a.act(.Paste)
+        a.hear(.Focus(false))
+        a.hear(.Focus(true))
+        a.act(.NewTab)
+        assert a.panes.len() == 2
     }
 }

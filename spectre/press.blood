@@ -367,6 +367,9 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     }
     let pop: f32 = if a.calm { 1.0 } else { p.stir.arrive(a.panes[i].ended, .BackOut) }
     let over: Option<u64> = if pop == 1.0 { .None } else { a.panes[i].last_over() }
+    // When the bar goes, what was under it is drawn again.
+    let any = a.panes[i].term.viewport_offset() == 0 && p.screen.differs(slot + rows + 1, 0)
+    let all = any
     for r in 0..rows {
         let row = top + r
         let how = Row { pane: i, at, g, r, picked: .None, link: .None, cursor: .None, mark: a.panes[i].mark(row), glows: [], size: px(6.0, f.scale) }
@@ -384,7 +387,10 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
             let (from, to) = on_row(hits, row)
             for n in from..to { look = with(look, hits[n].start_col << 32 | hits[n].end_col | (if n == k { 1 << 63 } else { 0 })) }
         } }
-        if p.screen.differs(slot, look) { p.row(a, snap.rows[r], how, mine) }
+        if p.screen.differs(slot, look) || all {
+            p.row(a, snap.rows[r], how, mine)
+            any = true
+        }
         slot += 1
     }
     // Below it, and the bar that says how far back this is.
@@ -396,7 +402,8 @@ priv fn Press.pane(mut p: Press, mut a: App, i: u64, at: Area, mut slot: u64) ne
     slot += 1
     let (total, up) = (a.panes[i].term.total_rows(), snap.scroll.viewport_offset)
     let bar = if up == 0 { 0 } else { with(total, up) }
-    if p.screen.differs(slot, bar) {
+    // The rows are drawn under it.
+    if p.screen.differs(slot, bar) || any && up > 0 {
         let (tall, wide) = (end - g.y, px(3.0, f.scale))
         p.band.wipe(wide, tall, p.look.ink)
         if up > 0 {
