@@ -39,3 +39,18 @@ pub fn Window.resize(w: Window, wide: f64, high: f64) needs { Objc } { let _ = O
 
 /// How the window server knows it, for taking its picture.
 pub fn Window.number(w: Window) -> u64 needs { Objc } { Objc.get(w.window, Objc.sel(c"windowNumber")) }
+
+/// What an input method does while its letters aren't decided yet.
+pub fn Window.play_composing(w: Window, text: str) needs { Objc, Core } {
+    let s = given(text)
+    Objc.mark(w.view, Objc.sel(c"setMarkedText:selectedRange:replacementRange:"), s, text.len(), 0, NOWHERE, 0)
+    Core.release(s)
+}
+
+/// What VoiceOver would read.
+pub fn Window.read_aloud(w: Window) -> str needs { Objc, Core } {
+    let pool = Objc.pool()
+    let t = said(Objc.get(w.view, Objc.sel(c"accessibilityValue")))
+    Objc.drain(pool)
+    t
+}

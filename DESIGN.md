@@ -7,22 +7,27 @@ isn't here.
 
 ## What the person sees and does
 
-One ink window. A strip on top holds the tabs. Under it is the shell. A thin rail to the left of the text
-has one mark for each command: acid when it worked, rose when it failed. Click a mark to select what that
-command printed. A line at the bottom says where you are and how the last command went, and it turns into
-the search field, the paste question or the "shell ended" note when one of those is needed.
+One ink window. A strip on top holds the tabs. Under it are the shells: one, or several side by side. A
+thin rail to the left of the text has one mark for each command: an acid square when it worked, a rose
+cross when it failed, a hollow square when nobody knows yet. Click a mark to select what that command
+printed. A line at the bottom says where you are and how the last command went. It turns into the search
+field, the paste question or the "still running" question when one of those is needed.
 
 ## State
 
 ```
-App      { tabs, at }                    there is always a tab, or the app quits
-Tab      { term, life, strip, trail }
+App      { tabs, at, panes, bar, grip }      there is always a tab, or the app quits
+Tab      { tree, focus }
+Tree     One(pane) | Two { across, part, a, b }
+Pane     { term, shell, life, job, ... }
 Life     Running | Ended { status }
-Strip    Status | Find { needle, hits, at } | Paste { text, lines }     one thing at a time
-Job      Idle | Running { since } | Done { status, took }               from the shell's own marks
+Job      Idle | Running { since } | Done { status, took }            from the shell's own marks
+Bar      Status | Find { ... } | Paste { ... } | Sure { ... }        one thing at a time
+Grip     Nothing | Text | Seam | ...                                 what the pointer has hold of
 ```
 
-`Strip` is one enum, so a search field and a paste question can't both want the keyboard.
+`Bar` is one enum, so a search field and a paste question can't both want the keyboard. The app never
+touches the Mac: it asks two services, `Shells` and `Desk`. Tests give it their own.
 
 ## What comes in
 
@@ -31,7 +36,7 @@ Job      Idle | Running { since } | Done { status, took }               from the
 | the shell | bytes, fed to `vt` |
 | the Mac | `mac.Event`, once, in `mac.next` |
 | a key | `Act` (ours, always with ⌘) or bytes for the shell, in `keys.blood` |
-| the layout | `Place`: which part of the window a point is in |
+| the size of the window | `Places`: where the strip, the tabs, the panes and the seams are |
 
 ## What runs at the same time
 
@@ -43,8 +48,8 @@ is redrawn on a timer.
 ## Drawing
 
 We draw in plain memory. Each row of the window has a fingerprint made from everything that decides how it
-looks. A row is painted only when its fingerprint differs from the one already in that buffer. Two buffers
-are shared with the window server and swapped, so nothing is copied. Letters come from Core Text once and
+looks. A row is painted only when its fingerprint differs from the one already in that buffer. Up to three
+pictures are shared with the window server and take turns, so nothing is copied. Letters come from Core Text once and
 are kept as small pictures.
 
 ## What it stands on
@@ -60,7 +65,8 @@ No third-party code, no helper programs, no Objective-C of ours.
 
 ## Budget
 
-Program under 2 MB. At rest under 60 MB with one tab in a 900 by 565 window. No processor time when idle.
+Program under 2 MB. At rest under 60 MB with one tab in a 900 by 565 window. The README has what it came
+to. No processor time when idle.
 
 ## Look
 

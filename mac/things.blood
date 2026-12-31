@@ -51,3 +51,12 @@ pub fn keep(name: str, v: f64) needs { Objc, Core } {
 }
 
 priv fn defaults() -> u64 needs { Objc } { Objc.get(Objc.class(c"NSUserDefaults"), Objc.sel(c"standardUserDefaults")) }
+
+/// Tells a terminal line that letters can be several bytes long, so that deleting one takes all of it.
+pub fn whole_letters(fd: i32) needs { Core } {
+    // Four words of flags, the special keys, two speeds.
+    let t: [u64; 9] = [0; 9]
+    if Core.line_get(fd, mut t) != 0 { return }
+    t[0] = t[0] | 0x4000
+    let _ = Core.line_set(fd, 0, t)
+}

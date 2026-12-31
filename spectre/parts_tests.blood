@@ -158,3 +158,11 @@ test "drawn letters fill their cell to the edge that meets the next one" {
         for c in 0x2500u32..0x25a0u32 { if art(c, w, h) is .Some(a) { assert a.len() == w * h } }
     }
 }
+
+test "the version is the same everywhere" {
+    provide { std.sys.SystemFs } {
+        std.test.assert_eq_str("VERSION", (std.sys.Fs.read_text("VERSION") ?? "").trim(), VERSION)
+        assert (std.sys.Fs.read_text("CHANGELOG.md") ?? "").contains("## $VERSION ")
+        assert spectre.pack.papers().contains("<string>$VERSION</string>")
+    }
+}

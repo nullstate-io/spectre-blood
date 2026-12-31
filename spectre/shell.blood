@@ -50,6 +50,7 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         }
         // A shell that doesn't read must not hold up the window.
         std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { .. } => () }
+        mac.whole_letters(fd)
         let heard = w.listen(fd)
         heard.again(false)
         match move std.hot.try_box_new(Held { p, k: Kept { heard, fd } }) {

@@ -126,7 +126,7 @@ test "what's typed goes to the shell, and what it prints is on show" {
         std.test.assert_eq_str("sent", got(book, 0), "ls\r")
         change(book, 0, "hello")
         a.hear_shells()
-        assert a.on_show().starts_with("hello\n")
+        std.test.assert_eq_str("on show", a.on_show(), "hello")
         assert a.stale
     }
 }

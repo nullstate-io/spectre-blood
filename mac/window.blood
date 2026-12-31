@@ -133,11 +133,11 @@ pub fn Window.open(title: str, w: f64, h: f64, menus: [Menu], hooks: Hooked, qui
 /// What the two hooks are given: whatever they need to find the app again.
 pub fn Window.tell(w: Window, what: u64) { std.hot.with_box_mut(w.inbox) { mut b: Inbox => b.told = what } }
 
-/// Puts it on the screen. `front` also takes the keyboard.
+/// Puts it on the screen, `front` or behind every other window. Whoever opened the app decides whether it
+/// gets the keyboard, so `open -g` leaves people where they are.
 pub fn Window.show(w: Window, front: bool) needs { Objc } {
     if front {
         let _ = Objc.get1(w.window, Objc.sel(c"makeKeyAndOrderFront:"), 0)
-        Objc.with_flag(w.app, Objc.sel(c"activateIgnoringOtherApps:"), true)
     } else {
         let _ = Objc.get1(w.window, Objc.sel(c"orderBack:"), 0)
     }

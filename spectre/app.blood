@@ -380,5 +380,6 @@ pub fn App.on_show(a: App) -> str {
     let .Some(i) = a.here() else { return "" }
     let out = ""
     for r in 0..a.panes[i].term.rows() { out.push("${a.panes[i].term.row_text(r).trim()}\n") }
-    out
+    // Nobody wants to hear the empty lines below.
+    out.trim_end()
 }

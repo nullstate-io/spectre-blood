@@ -1,6 +1,6 @@
 /// The real app with a real shell, played by a script and kept behind every other window. Each argument is
 /// one step: text to type, `<return>` or `<cmd+shift+d>`, `click:x,y,times`, `cmdclick:x,y`, `move:x,y`,
-/// `drag:x,y,x,y`, `size:w,h`, `wait:ms`, or `shot`, which prints the window's number and waits for a
+/// `drag:x,y,x,y`, `compose:text` as an input method would, `read` for what VoiceOver hears, `size:w,h`, `wait:ms`, or `shot`, which prints the window's number and waits for a
 /// line, so its picture can be taken.
 namespace spectre.rehearse
 
@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
             if step == "shot" {
                 let _ = try std.sys.Stdio.write_out("${w.number()}\n")
                 let _go: Option<Option<str>> = try lines.next_line()
-            } else if step.starts_with("wait:") { live(whole, numbers(step)[0].to_u64()) } else if step.starts_with("size:") {
+            } else if step == "read" { let _ = try std.sys.Stdio.write_out("${w.read_aloud()}\n") } else if step.starts_with("compose:") { w.play_composing(step[8..].clone()) } else if step.starts_with("wait:") { live(whole, numbers(step)[0].to_u64()) } else if step.starts_with("size:") {
                 let n = numbers(step)
                 w.resize(n[0], n[1])
             } else if step.starts_with("click:") || step.starts_with("cmdclick:") {
