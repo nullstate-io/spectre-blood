@@ -1,5 +1,5 @@
-/// Makes `build/Spectre.app` out of the program, its papers and an icon it draws. Signing is left to
-/// Apple's own tool.
+/// Makes `build/Spectre.app` out of the program, its papers and an icon it draws, and writes down what
+/// Apple's own tools need to sign it and send it in.
 namespace spectre.pack
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
@@ -19,20 +19,67 @@ priv fn pack() needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Fs.write("$APP/Info.plist", std.bytes.of_str(papers()))?
     std.sys.Fs.write("$APP/Resources/Spectre.icns", icon())?
     let _n = std.sys.Fs.copy_file_with("build/spectre", "$APP/MacOS/spectre", .{})?
+    // Blood's library is in the program, and its licenses ask to go where it goes.
+    for name in NOTICES { let _m = std.sys.Fs.copy_file_with("notices/$name", "$APP/Resources/$name", .{})? }
+    std.sys.Fs.write("build/may.plist", std.bytes.of_str(may()))?
+    std.sys.Fs.make_dir_all("build/Spectre.xcarchive/Products/Applications")?
+    std.sys.Fs.write("build/Spectre.xcarchive/Info.plist", std.bytes.of_str(archive()))?
+    for way in ["export", "upload"] { std.sys.Fs.write("build/$way.plist", std.bytes.of_str(release(way)))? }
+}
+
+const NOTICES: [str; 3] = ["BLOOD-LICENSE.txt", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"]
+const TEAM: str = "2HP93BR222"
+const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
+const TAIL: str = "</dict></plist>\n"
+
+/// Spectre uses none of these. A program that's run in it can only ask for what Spectre may ask for.
+pub fn may() -> str {
+    let out = HEAD.clone()
+    for k in ["automation.apple-events", "device.audio-input", "device.camera", "personal-information.addressbook", "personal-information.calendars", "personal-information.location", "personal-information.photos-library"] {
+        out.push("<key>com.apple.security.$k</key><true/>\n")
+    }
+    out.push(TAIL)
+    out
+}
+
+/// The app the way Xcode would have archived it, so Xcode's own sign-in can sign it for release.
+priv fn archive() -> str {
+    let out = HEAD.clone()
+    out.push("<key>ArchiveVersion</key><integer>2</integer><key>CreationDate</key><date>2026-12-31T00:00:00Z</date><key>Name</key><string>Spectre</string><key>SchemeName</key><string>Spectre</string>\n<key>ApplicationProperties</key><dict><key>ApplicationPath</key><string>Applications/Spectre.app</string><key>Architectures</key><array><string>arm64</string></array>")
+    for (k, v) in [("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleShortVersionString", spectre.VERSION), ("CFBundleVersion", spectre.VERSION), ("SigningIdentity", "Apple Development"), ("Team", TEAM)] { out.push("<key>$k</key><string>$v</string>") }
+    out.push("</dict>\n")
+    out.push(TAIL)
+    out
+}
+
+/// `export` only signs. `upload` also sends it to Apple to be notarized.
+priv fn release(way: str) -> str {
+    let out = HEAD.clone()
+    for (k, v) in [("method", "developer-id"), ("destination", way.clone()), ("signingStyle", "automatic"), ("teamID", TEAM)] { out.push("<key>$k</key><string>$v</string>\n") }
+    out.push(TAIL)
+    out
 }
 
 pub fn papers() -> str {
-    let facts: [(str, str); 9] = [
+    let facts: [(str, str); 13] = [
         ("CFBundleName", "Spectre"), ("CFBundleDisplayName", "Spectre"), ("CFBundleIdentifier", "com.nullstate.spectre"), ("CFBundleExecutable", "spectre")
         ("CFBundlePackageType", "APPL"), ("CFBundleIconFile", "Spectre"), ("CFBundleShortVersionString", spectre.VERSION), ("CFBundleVersion", spectre.VERSION), ("LSMinimumSystemVersion", "15.0")
+        ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSApplicationCategoryType", "public.app-category.developer-tools"), ("NSHumanReadableCopyright", "© 2026 Ian Miles Cheong")
     ]
-    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n"
+    let out = HEAD.clone()
     for (k, v) in facts { out.push("<key>$k</key><string>$v</string>\n") }
     out.push("<key>NSHighResolutionCapable</key><true/>\n<key>NSSupportsAutomaticTermination</key><false/>\n")
     // What programs run in here ask for is asked in our name, so the question says why.
     for (k, v) in [("Desktop", "the Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads")] { out.push("<key>NS${k}FolderUsageDescription</key><string>A command you ran in Spectre wants to look in $v.</string>\n") }
+    let asks: [(str, str); 13] = [
+        ("AppleEvents", "control another app"), ("BluetoothAlways", "use Bluetooth"), ("Calendars", "use your calendars"), ("Camera", "use the camera")
+        ("Contacts", "use your contacts"), ("LocalNetwork", "reach your local network"), ("Location", "know where you are"), ("Microphone", "use the microphone")
+        ("Motion", "use motion data"), ("PhotoLibrary", "use your photos"), ("Reminders", "use your reminders"), ("SpeechRecognition", "recognize speech"), ("SystemAdministration", "administer this Mac")
+    ]
+    for (k, v) in asks { out.push("<key>NS${k}UsageDescription</key><string>A command you ran in Spectre wants to $v.</string>\n") }
     // The allocator keeps one pool instead of one for each core, and little to spare.
-    out.push("<key>LSEnvironment</key><dict><key>MallocMaxMagazines</key><string>1</string><key>MallocSpaceEfficient</key><string>1</string></dict>\n</dict></plist>\n")
+    out.push("<key>LSEnvironment</key><dict><key>MallocMaxMagazines</key><string>1</string><key>MallocSpaceEfficient</key><string>1</string></dict>\n")
+    out.push(TAIL)
     out
 }
 

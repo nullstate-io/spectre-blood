@@ -61,7 +61,8 @@ are kept as small pictures.
 | `pty` (Blood's) | starting a shell. Contains one C file, because `fork` needs it |
 | `mac` (ours) | the window, keys, letters and the clipboard, through Apple's frameworks |
 
-No third-party code, no helper programs, no Objective-C of ours.
+No helper programs, no Objective-C of ours, and no third-party code but what is inside Blood's own
+library. Its notices are in `notices/` and go into the app.
 
 ## Budget
 
@@ -71,5 +72,5 @@ to. No processor time when idle.
 ## Look
 
 Relay. Ink ground, paper text, square corners, one-pixel rules, Berkeley Mono, acid for what's chosen or
-went well. State is always a word or a shape as well as a color. No artwork behind the text: Ian had it
+went well. State is always a word or a shape as well as a color. No artwork behind the text: the owner had it
 removed from Terminal.

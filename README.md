@@ -9,7 +9,18 @@ blood pkg fetch
 blood test
 blood build spectre.main --opt z --lto full --strip-blame -o build/spectre
 blood build spectre.pack.main -o build/pack && ./build/pack
-codesign --force --options runtime --sign "Apple Development" build/Spectre.app
+codesign --force --options runtime --entitlements build/may.plist --sign "Apple Development" build/Spectre.app
+```
+
+## Release
+
+Xcode's own sign-in does the signing and the sending, so the release certificate doesn't have to be on
+this Mac. Use `export.plist` in place of `upload.plist` to sign without sending.
+
+```sh
+ditto build/Spectre.app build/Spectre.xcarchive/Products/Applications/Spectre.app
+xcodebuild -exportArchive -archivePath build/Spectre.xcarchive -exportOptionsPlist build/upload.plist -exportPath build/sent -allowProvisioningUpdates
+xcodebuild -exportNotarizedApp -archivePath build/Spectre.xcarchive -exportPath build/release      # once Apple is done
 ```
 
 `pack` puts the app together and draws its icon. The version is in `VERSION` and `spectre/main.blood`; a
