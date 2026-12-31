@@ -12,6 +12,7 @@ priv struct Book {
     buried: Vec<bool> = []
     grid: Vec<(u64, u64)> = []
     asks: bool = false
+    busy: bool = false
     status: u32 = 0
     /// The most it takes in one go.
     takes: u64 = 100000
@@ -57,7 +58,8 @@ priv layer Shells.Fake(book: u64): Shells {
     fn is_asking_password(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.asks } }
     fn listen(_s: Shell, _writable: bool) {}
     fn hang_up(s: Shell) { std.hot.with_box_mut(book) { mut b: Book => b.hung[s.raw] = true } }
-    fn bury(s: Shell) -> Option<u32> { std.hot.with_box_mut(book) { mut b: Book => {
+    fn is_busy(_s: Shell) -> bool { std.hot.with_box(book) { b: Book => b.busy } }
+    fn bury(s: Shell, _gone: bool) -> Option<u32> { std.hot.with_box_mut(book) { mut b: Book => {
         b.buried[s.raw] = true
         .Some(b.status)
     } } }
@@ -300,6 +302,7 @@ test "a shell that ends takes its pane along, one that fails at once stays to sa
 
 test "a dropped file is typed so a shell can't trip over it" {
     std.test.assert_eq_str("plain", quoted("/a/b.txt"), "/a/b.txt")
+    std.test.assert_eq_str("control", quoted("a\x03é'b\r"), "$$'a\\003é\\'b\\015'")
     std.test.assert_eq_str("odd", quoted("/a b/it's $$(x)"), "'/a b/it'\\''s $$(x)'")
 }
 
@@ -336,5 +339,77 @@ test "a pane isn't split until nothing fits in it" {
         }
         assert a.panes.len() > 3 && a.panes.len() < 12
         for p in a.panes { assert p.term.cols() >= 8 && p.term.rows() >= 2 }
+    }
+}
+
+test "a lone Return in a paste is a line's end, and other control bytes are left out" {
+    let book = std.hot.box_new(Book { board: "id\r\x03\x1b[A" })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.act(.Paste)
+        assert a.bar is .Paste { text: "id\n[A", lines: 2 } && got(book, 0).is_empty()
+    }
+}
+
+test "a shell that says nothing about its commands is still asked about" {
+    let book = std.hot.box_new(Book { busy: true })
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.act(.Close)
+        assert a.bar is .Sure { .. } && !a.done
+    }
+}
+
+test "a shell that ends elsewhere doesn't take the keyboard from a question" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        a.act(.NewTab)
+        a.act(.Find)
+        a.hear(.Typed("so"))
+        std.hot.with_box_mut(book) { mut b: Book => b.gone[0] = true }
+        a.hear_shells()
+        a.hear(.Typed("me"))
+        assert a.tabs.len() == 1 && a.bar is .Find { needle: "some", .. }
+        assert got(book, 1).is_empty()
+    }
+}
+
+test "programs that ask are told when they get and lose the keyboard" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        a.place()
+        a.new_tab()
+        change(book, 0, "\x1b[?1004h")
+        a.hear_shells()
+        a.hear(.Focus(false))
+        std.test.assert_eq_str("went away", got(book, 0), "\x1b[O")
+        a.hear(.Focus(true))
+        std.test.assert_eq_str("got it", got(book, 0), "\x1b[I")
+        a.act(.NewTab)
+        std.test.assert_eq_str("lost it", got(book, 0), "\x1b[O")
+        a.act(.BackTab)
+        std.test.assert_eq_str("got it back", got(book, 0), "\x1b[I")
+    }
+}
+
+test "only links to pages and mail open" {
+    let book = std.hot.box_new(Book {})
+    defer std.hot.box_drop<Book>(book)
+    provide { Shells.Fake(book), Desk.Fake(book), std.sys.Clock.Test } {
+        let a = App.new("/home", 13.0)
+        ready(mut a)
+        change(book, 0, "\x1b]8;;file:///Applications/X.app\x1b\\docs\x1b]8;;\x1b\\ \x1b]8;;https://a.b/c\x1b\\page\x1b]8;;\x1b\\")
+        a.hear_shells()
+        assert a.panes[0].link(0, 1) is .None
+        assert a.panes[0].link(0, 6) is .Some((_, "https://a.b/c"))
     }
 }

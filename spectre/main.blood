@@ -9,6 +9,7 @@ pub struct Whole { app: App, press: Press, pub window: mac.Window, drawn: u64 = 
 pub extern service Drawn {
     @c_symbol("spectre_draw") fn draw() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("spectre_read") fn read() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("spectre_free") fn free() -> std.ffi.CFn<fn(u64) -> u64>
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
@@ -26,10 +27,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
 pub fn begin(quiet: bool) -> Option<u64> needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, Drawn, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let size = mac.kept("size")
     if size < 8.0 { size = USUAL }
-    let window = mac.Window.open("Spectre", 900.0, 565.0, menu_bar(), mac.Hooked { draw: Drawn.draw(), read: Drawn.read() }, quiet)
+    let window = mac.Window.open("Spectre", 900.0, 565.0, menu_bar(), mac.Hooked { draw: Drawn.draw(), read: Drawn.read(), free: Drawn.free() }, quiet)
     let (_, _, scale) = window.size()
     let .Some(press) = Press.open(size, scale) else { return .None }
     let app = App.new(std.sys.Env.var("HOME") ?? "/", size)
+    // The window says so when it gets the keyboard. A rehearsal never does and acts as if.
+    app.focus = quiet
     app.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     let whole = std.hot.box_new(Whole { app, press, window, size, quiet })
     window.tell(whole)
@@ -75,6 +78,7 @@ priv fn menu_bar() -> Vec<mac.Menu> {
 pub fn turn(whole: u64, move e: Option<mac.Event>) needs { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let .Some(all) = std.hot.try_box_take<Whole>(whole) else { return }
     let w = all.window
+    let pool = mac.pool()
     provide { Shells.Real(w), Desk.Real(w) } {
         all.fit()
         if all.app.tabs.is_empty() && !all.app.done { all.app.new_tab() }
@@ -84,9 +88,14 @@ pub fn turn(whole: u64, move e: Option<mac.Event>) needs { mac.Objc, mac.Core, m
         let now = std.sys.Clock.now()
         if all.app.stale && !all.app.done && now >= all.app.due(all.drawn) {
             // What can't be seen isn't drawn; coming back into view is an event of its own.
-            if !w.is_seen() && !all.quiet && all.drawn != 0 { all.app.stale = false } else if all.press.draw(mut all.app, w) { all.drawn = now }
+            if !w.is_seen() && !all.quiet && all.drawn != 0 { all.app.stale = false } else {
+                // Also when the Mac had no memory for a picture: it's tried again, but not at once.
+                let _ = all.press.draw(mut all.app, w)
+                all.drawn = now
+            }
         }
     }
+    mac.drain(pool)
     std.hot.box_put(whole, all)
 }
 
@@ -121,4 +130,19 @@ pub fn on_draw(whole: u64) {
 pub fn on_read(whole: u64) -> u64 {
     let words = std.hot.try_with_box(whole) { w: Whole => w.app.on_show() } ?? ""
     provide { mac.Core } { mac.given(words) }
+}
+
+/// 1 when quitting would stop nothing.
+@c_fn("spectre_free")
+pub fn on_free(whole: u64) -> u64 {
+    let .Some(all) = std.hot.try_box_take<Whole>(whole) else { return 0 }
+    let w = all.window
+    let n: u64 = 0
+    provide { mac.Objc, mac.Core, mac.Back, pty.PtySys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } { provide { Shells.Real(w) } {
+        let ids: Vec<u64> = []
+        for p in all.app.panes { ids.push(p.id) }
+        n = all.app.running(ids)
+    } }
+    std.hot.box_put(whole, all)
+    if n == 0 { 1 } else { 0 }
 }

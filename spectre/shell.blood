@@ -24,14 +24,16 @@ pub service Shells {
     fn listen(s: Shell, writable: bool)
     /// Asks it to end, as closing a window does. It has to be read until it's `Gone`, then buried.
     fn hang_up(s: Shell)
-    /// Lets go of one that's gone, or ends it now. Its exit status, when it had one.
-    fn bury(s: Shell) -> Option<u32>
+    /// A command has the terminal, whether or not the shell says so.
+    fn is_busy(s: Shell) -> bool
+    /// Lets go of one that's `gone`, or ends it now with all it started. Its exit status, when it had one.
+    fn bury(s: Shell, gone: bool) -> Option<u32>
 }
 
 priv struct Kept { heard: mac.Heard, fd: i32 }
 priv linear struct Held { p: pty.Pty, k: Kept }
 
-pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, mac.Core, mac.Back } {
+pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, mac.Core, mac.Back } {
     fn start(how: Start) -> Option<Shell> {
         let home = std.sys.Env.var("HOME") ?? "/"
         let program = std.sys.Env.var_non_empty("SHELL") ?? "/bin/zsh"
@@ -106,9 +108,23 @@ pub layer Shells.Real(w: mac.Window): Shells needs { pty.PtySys, std.os.Libc, st
         std.hot.box_put(s.raw, move h)
     }
 
-    fn bury(s: Shell) -> Option<u32> {
+    fn is_busy(s: Shell) -> bool {
+        let h = std.hot.box_take<Held>(s.raw)
+        let first = mac.in_front(h.k.fd)
+        let own = h.p.process_id().raw()
+        std.hot.box_put(s.raw, move h)
+        first > 0 && first.to_u32() != own
+    }
+
+    fn bury(s: Shell, gone: bool) -> Option<u32> {
         let Held { p, k } = std.hot.box_into_inner<Held>(s.raw)
         k.heard.stop()
+        // It closes the line a moment before it's over. Ending it in that moment would also end what it
+        // left running on purpose.
+        if gone { for _i in 0..100 {
+            if p.try_wait() is .Some(_) { break }
+            std.sys.Clock.sleep(std.time.millis(1))
+        } }
         pty.Pty.kill_and_close(move p).code()
     }
 }

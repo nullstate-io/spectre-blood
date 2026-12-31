@@ -203,6 +203,9 @@ pub fn Pane.link(p: Pane, row: u64, col: u64) -> Option<(Piece, str)> {
         let (from, to) = (col, col)
         while from > 0 && p.term.hyperlink_at(row, from - 1) == .Some(h.clone()) { from -= 1 }
         while to + 1 < p.term.cols() && p.term.hyperlink_at(row, to + 1) == .Some(h.clone()) { to += 1 }
+        // A program names these itself and can hide anything behind any word, a program on this Mac too.
+        let goes = h.uri.lower()
+        if !goes.starts_with("https://") && !goes.starts_with("http://") && !goes.starts_with("mailto:") { return .None }
         return .Some((p.piece(row, from, to), h.uri.clone()))
     }
     let (cells, first) = p.whole_line(row)

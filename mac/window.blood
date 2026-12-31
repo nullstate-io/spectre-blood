@@ -64,7 +64,11 @@ priv struct Inbox {
     live: u64
     /// What VoiceOver reads.
     read: u64
-    /// What both are told.
+    /// Whether the app may go at once.
+    free: u64
+    /// A file had something to say. The event that says so can get lost in a menu.
+    woken: bool = false
+    /// What all three are told.
     told: u64 = 0
 }
 
@@ -72,8 +76,9 @@ priv struct Inbox {
 pub struct Item { pub title: str, pub key: str = "", pub mods: Mods = Mods { cmd: true }, pub id: u64 = 0, pub system: Option<std.ffi.CStr> = .None }
 pub struct Menu { pub title: str, pub items: Vec<Item> }
 
-/// What the app does when the system can't wait for `next`: draw, and say (with `given`) what's on show.
-pub struct Hooked { pub draw: std.ffi.CFn<fn(u64) -> ()>, pub read: std.ffi.CFn<fn(u64) -> u64> }
+/// What the app does when the system can't wait for `next`: draw, say (with `given`) what's on show, and say (with
+/// 1) that it may be ended without asking anyone.
+pub struct Hooked { pub draw: std.ffi.CFn<fn(u64) -> ()>, pub read: std.ffi.CFn<fn(u64) -> u64>, pub free: std.ffi.CFn<fn(u64) -> u64> }
 
 const SHIFT: u64 = 1 << 17
 const CTRL: u64 = 1 << 18
@@ -86,7 +91,7 @@ pub fn Window.open(title: str, w: f64, h: f64, menus: [Menu], hooks: Hooked, qui
     defer Objc.drain(pool)
     let app = Objc.get(Objc.class(c"NSApplication"), Objc.sel(c"sharedApplication"))
     let _ = Objc.get1(app, Objc.sel(c"setActivationPolicy:"), if quiet { 2 } else { 0 })
-    let inbox = std.hot.box_new(Inbox { live: hooks.draw.raw(), read: hooks.read.raw() })
+    let inbox = std.hot.box_new(Inbox { live: hooks.draw.raw(), read: hooks.read.raw(), free: hooks.free.raw() })
     let at = Rect { x: 0.0, y: 0.0, w, h }
     let view = Objc.with_rect(Objc.get(view_class(), Objc.sel(c"alloc")), Objc.sel(c"initWithFrame:"), at)
     Objc.attach(view, Objc.sel(c"spectreInbox"), inbox, 0)
@@ -198,8 +203,8 @@ pub fn Window.next(w: Window, ms: Option<u64>) -> Event needs { Objc, Core } {
         if e == 0 { return .Woken }
         match Objc.get(e, Objc.sel(c"type")) {
             10 => if w.key(e) is .Some(k) { return k }
-            // Ours, from `mac_ready`.
-            15 => return .Woken
+            // Ours, from `mac_ready`, which left a note as well.
+            15 => ()
             _ => { let _ = Objc.get1(w.app, Objc.sel(c"sendEvent:"), e) }
         }
     }
@@ -207,7 +212,12 @@ pub fn Window.next(w: Window, ms: Option<u64>) -> Event needs { Objc, Core } {
 }
 
 priv fn Window.noted(w: Window) -> Option<Event> {
-    std.hot.with_box_mut(w.inbox) { mut b: Inbox => if b.events.is_empty() { .None } else { (try b.events.remove(0)).ok() } }
+    std.hot.with_box_mut(w.inbox) { mut b: Inbox => {
+        if !b.events.is_empty() { return (try b.events.remove(0)).ok() }
+        if !b.woken { return .None }
+        b.woken = false
+        .Some(.Woken)
+    } }
 }
 
 /// A shortcut goes to the menu bar. Anything else goes to the input method first, which may keep it.

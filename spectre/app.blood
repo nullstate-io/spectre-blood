@@ -60,6 +60,8 @@ pub struct App {
     leaving: Vec<(Shell, u64)> = []
     next: u64 = 1
     guarded: bool = false
+    /// The pane that was told it has the keyboard.
+    told: Option<u64> = .None
     pointer: mac.Pointer = .Arrow
 }
 
@@ -173,21 +175,26 @@ priv fn App.look(mut a: App) needs { Shells, Desk } {
     a.stale = true
     for id in a.tabs[a.at].tree.ids() { if a.pane_index(id) is .Some(p) { a.panes[p].news = .None } }
     Desk.name(a.tab_name(a.at))
+    a.tell_focus()
     a.guard()
 }
 
 pub fn App.focus_on(mut a: App, id: u64) needs { Shells, Desk } {
     if a.tabs[a.at].focus == id { return }
-    if a.here() is .Some(i) { a.tell_focus(i, false) }
     a.tabs[a.at].focus = id
     a.bar = .Status
-    if a.here() is .Some(i) { a.tell_focus(i, true) }
     a.look()
 }
 
-pub fn App.tell_focus(mut a: App, i: u64, on: bool) needs { Shells } {
-    let b = a.panes[i].term.encode_focus(on)
-    a.send(i, b.view_of())
+/// Tells the pane that lost the keyboard and the one that got it, for programs that asked.
+pub fn App.tell_focus(mut a: App) needs { Shells } {
+    let now: Option<u64> = if a.focus && a.at < a.tabs.len() { .Some(a.tabs[a.at].focus) } else { .None }
+    if now == a.told { return }
+    for (id, on) in [(a.told, false), (now, true)] { if id is .Some(p) { if a.pane_index(p) is .Some(i) {
+        let b = a.panes[i].term.encode_focus(on)
+        a.send(i, b.view_of())
+    } } }
+    a.told = now
 }
 
 /// Other apps can't read the keyboard while a password is asked for here.
@@ -207,10 +214,10 @@ priv fn App.is_asking_password(a: App) -> bool needs { Shells } {
 
 pub fn App.guards(a: App) -> bool { a.guarded }
 
-/// How many commands run in these panes, as far as the shells said.
-priv fn App.running(a: App, ids: [u64]) -> u64 {
+/// How many commands run in these panes. Not every shell says so, so the Mac is asked too.
+pub fn App.running(a: App, ids: [u64]) -> u64 needs { Shells } {
     let n: u64 = 0
-    for id in ids { if a.pane_index(id) is .Some(p) { if a.panes[p].job is .Running { .. } && a.panes[p].life is .Running { n += 1 } } }
+    for id in ids { if a.pane_index(id) is .Some(p) { if a.panes[p].life is .Running && (a.panes[p].job is .Running { .. } || Shells.is_busy(a.panes[p].shell)) { n += 1 } } }
     n
 }
 
@@ -241,6 +248,7 @@ pub fn App.end(mut a: App, end: End) needs { Shells, Desk, std.sys.Clock } {
 /// Takes a pane away, and its tab when that was all it had.
 pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } {
     let .Some(i) = a.pane_index(id) else { return }
+    let user = if a.at < a.tabs.len() { a.tabs[a.at].focus } else { id }
     let .Ok(p) = try a.panes.remove(i) else { return }
     if p.life is .Running {
         Shells.hang_up(p.shell)
@@ -260,7 +268,12 @@ pub fn App.drop_pane(mut a: App, id: u64) needs { Shells, Desk, std.sys.Clock } 
     if a.tabs.is_empty() {
         a.done = true
         a.guard()
-    } else { a.go(a.at) }
+    } else {
+        // Someone may be answering a question or typing what to find in another pane: that goes on.
+        if user == id || a.bar is .Sure { end: .Pane(gone), .. } && gone == id { a.bar = .Status }
+        a.place()
+        a.look()
+    }
 }
 
 // Shells
@@ -337,7 +350,7 @@ priv fn App.tab_name_of(a: App, id: u64) -> str {
 
 /// A shell ended by itself. Its pane goes too, unless it ended so soon that something must be wrong.
 priv fn App.lost(mut a: App, i: u64, now: u64, mut over: Vec<u64>) needs { Shells } {
-    let status = Shells.bury(a.panes[i].shell)
+    let status = Shells.bury(a.panes[i].shell, true)
     a.panes[i].life = .Ended { status }
     a.stale = true
     if now - a.panes[i].born > 2 * SECOND || status == .Some(0) { over.push(a.panes[i].id) }
@@ -349,7 +362,8 @@ priv fn App.see_off(mut a: App, now: u64) needs { Shells } {
     let rest = std.bytes.Bytes.new()
     for (s, by) in a.leaving {
         rest.clear()
-        if Shells.read(s, mut rest) is .Gone || now >= by { let _ = Shells.bury(s) } else {
+        let gone = Shells.read(s, mut rest) is .Gone
+        if gone || now >= by { let _ = Shells.bury(s, gone) } else {
             Shells.listen(s, false)
             left.push((s, by))
         }

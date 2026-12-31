@@ -109,6 +109,8 @@ pub extern service Core {
     fn line_get(fd: i32, mut t: [u64]) -> i32 = "tcgetattr"
     fn line_set(fd: i32, how: i32, t: [u64]) -> i32 = "tcsetattr"
 
+    fn front_group(fd: i32) -> i32 = "tcgetpgrp"
+
     fn guard_keys() -> i32 = "EnableSecureEventInput"
     fn unguard_keys() -> i32 = "DisableSecureEventInput"
 }

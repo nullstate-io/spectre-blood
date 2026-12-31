@@ -60,3 +60,10 @@ pub fn whole_letters(fd: i32) needs { Core } {
     t[0] = t[0] | 0x4000
     let _ = Core.line_set(fd, 0, t)
 }
+
+/// The group of programs that has a terminal line now. 0 or less when nobody does.
+pub fn in_front(fd: i32) -> i32 needs { Core } { Core.front_group(fd) }
+
+/// What the system hands out until `drain` is let go of then, not when the app ends.
+pub fn pool() -> u64 needs { Objc } { Objc.pool() }
+pub fn drain(pool: u64) needs { Objc } { Objc.drain(pool) }

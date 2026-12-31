@@ -25,7 +25,7 @@ pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clo
             a.focus = on
             a.link = .None
             a.stale = true
-            if a.here() is .Some(i) { a.tell_focus(i, on) }
+            a.tell_focus()
             a.guard()
         }
         .Woken => if a.grip is .Text { x, y, .. } { a.pull(x, y, .Left, mac.Mods {}) }
@@ -37,12 +37,36 @@ pub fn App.hear(mut a: App, move e: mac.Event) needs { Shells, Desk, std.sys.Clo
 /// A path the way a shell wants it.
 pub fn quoted(path: str) -> str {
     let plain = true
+    let odd = false
     for i in 0..path.len() {
         let c = path.byte(i)
         if !(c >= 128 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '.' || c == '_' || c == '-') { plain = false }
+        if is_control(c) { odd = true }
     }
     if plain && !path.is_empty() { return path.clone() }
-    "'${path.replace("'", "'\\''")}'"
+    if !odd { return "'${path.replace("'", "'\\''")}'" }
+    // A name can hold a Return or a ^C, which would act instead of being typed. Written out, they don't.
+    let out = "$$'"
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if is_control(c) { out.push("\\${c / 64}${c / 8 % 8}${c % 8}") } else if c == '\'' || c == '\\' { out.push("\\${path[i..i + 1]}") } else if c < 128 { out.push(path[i..i + 1]) } else {
+            // The rest of a letter came along with its first byte.
+            if c >= 192 { out.push(std.text.from_scalar(std.text.scalar_at(path, i))) }
+        }
+    }
+    "$out'"
+}
+
+priv fn is_control(c: u8) -> bool { c < 32 || c == 127 }
+
+/// Pasted text without the bytes that would act on the terminal instead of being typed.
+priv fn harmless(text: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !is_control(c) || c == '\n' || c == '\r' || c == '\t' { out.push(c) }
+    }
+    std.bytes.to_str(out) ?? ""
 }
 
 // Commands
@@ -108,10 +132,12 @@ priv fn App.paste(mut a: App, move text: str) needs { Shells } {
         return
     }
     let .Some(i) = a.here() else { return }
+    // To a shell a lone Return is the end of a line as well.
+    let safe = harmless(text).replace("\r\n", "\n").replace("\r", "\n")
     let asks = !a.panes[i].term.modes().bracketed_paste
     let lines: u64 = 1
-    for k in 0..text.len() { if text.byte(k) == '\n' && k + 1 < text.len() { lines += 1 } }
-    if asks && text.contains("\n") { a.bar = .Paste { text, lines } } else { a.paste_now(i, text) }
+    for k in 0..safe.len() { if safe.byte(k) == '\n' && k + 1 < safe.len() { lines += 1 } }
+    if asks && safe.contains("\n") { a.bar = .Paste { text: safe, lines } } else { a.paste_now(i, safe) }
 }
 
 priv fn App.paste_now(mut a: App, i: u64, text: str) needs { Shells } {

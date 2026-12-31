@@ -177,7 +177,7 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
     if a.here() is .Some(i) {
         // What to say: a filled word, then a line, then something on the right with a mark before it.
         let (chip, chip_ink, words, right, went, typing): (str, u32, str, str, Option<Went>, bool) = match a.bar {
-            .Status => if a.panes[i].life is .Ended { status } {
+            .Status => if a.link is .Some(l) { ("OPENS", ACID, l.goes.clone(), "", .None, false) } else if a.panes[i].life is .Ended { status } {
                 (if status is .Some(n) { "ENDED WITH $n" } else { "ENDED" }, ROSE, "The shell stopped.", "RETURN: NEW SHELL   ⌘W: CLOSE", .None, false)
             } else {
                 let folder = a.panes[i].folder()
@@ -187,7 +187,7 @@ priv fn Press.status(mut p: Press, a: App, mut slot: u64) needs { mac.Core } {
                 (if a.guards() { "PASSWORD" } else { "" }, ACID, short, said, how, false)
             }
             .Find { needle, hits, at: k } => ("FIND", ACID, needle.clone(), if needle.is_empty() { "ESC: DONE" } else if hits.is_empty() { "NOTHING FOUND" } else { "${k + 1} OF ${hits.len()}   RETURN: OLDER" }, .None, true)
-            .Paste { text, lines } => ("PASTE $lines LINES?", MAGENTA, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
+            .Paste { text, lines } => (if lines == 1 { "PASTE AND RUN?" } else { "PASTE $lines LINES?" }, MAGENTA, text.replace("\n", " ⏎ "), "RETURN: PASTE   ESC: DON'T", .None, false)
             .Sure { end, running } => (if end is .All { "QUIT?" } else { "CLOSE?" }, MAGENTA, if running == 1 { "A command is still running." } else { "$running commands are still running." }, "RETURN: STOP IT   ESC: STAY", .None, false)
         }
         let print = with(with(print_of("$chip\n$words\n$right"), chip_ink.to_u64()), match went { .None => 0, .Some(.Well) => 1, .Some(.Badly) => 2, .Some(.Unknown) => 3 })

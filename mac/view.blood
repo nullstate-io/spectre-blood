@@ -124,7 +124,7 @@ pub fn on_resized(me: u64, _sel: u64, _n: u64) {
 /// Nothing was drawn while it was covered.
 @c_fn("mac_seen") pub fn on_seen(me: u64, _sel: u64, _n: u64) { provide { Objc } { note(me, .Resized) } }
 
-/// Closing and quitting are the app's to decide, so the system is always told no.
+/// Closing is the app's to decide, so the system is told no.
 @c_fn("mac_close")
 pub fn on_close(me: u64, _sel: u64, _n: u64) -> bool {
     provide { Objc } { note(me, .Close) }
@@ -132,7 +132,12 @@ pub fn on_close(me: u64, _sel: u64, _n: u64) -> bool {
 }
 @c_fn("mac_quit")
 pub fn on_quit(me: u64, _sel: u64, _n: u64) -> u64 {
-    provide { Objc } { note(me, .Quit) }
+    provide { std.Unsafe, Objc, Hooks } {
+        let (free, told) = std.hot.with_box(Objc.attached(me, Objc.sel(c"spectreInbox"))) { b: Inbox => (b.free, b.told) }
+        // A yes ends the app right here, so logging out isn't held up when nothing would be lost.
+        if Hooks.read(free, told) != 0 { return 1 }
+        note(me, .Quit)
+    }
     0
 }
 
@@ -264,6 +269,8 @@ pub fn on_ready(_file: u64, _what: u64, _info: u64) {
         let app = Objc.get(Objc.class(c"NSApplication"), Objc.sel(c"sharedApplication"))
         let e = Objc.new_event(Objc.class(c"NSEvent"), Objc.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, 0, 0, 0, 0)
         let _ = Objc.get2(app, Objc.sel(c"postEvent:atStart:"), e, 0)
+        let view = Objc.get(app, Objc.sel(c"delegate"))
+        if view != 0 { std.hot.with_box_mut(Objc.attached(view, Objc.sel(c"spectreInbox"))) { mut b: Inbox => b.woken = true } }
         Objc.drain(pool)
     }
 }

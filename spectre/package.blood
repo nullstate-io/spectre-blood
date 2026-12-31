@@ -4,7 +4,7 @@ Package {
     version: "2.0.0"
     entry: "spectre.main"
     caps: [.Fs, .Env, .Stdio, .Clock]
-    ffi: Ffi { symbols: ["spectre_draw", "spectre_read"] }
+    ffi: Ffi { symbols: ["spectre_draw", "spectre_read", "spectre_free"] }
     deps: [
         Dep { name: "mac", allow_ffi: true }
         Dep { name: "vt", source: .Blood }
